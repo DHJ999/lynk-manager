@@ -2,10 +2,12 @@ package com.duan.lynkmanager;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -17,6 +19,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.text.TextUtils;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -85,6 +88,47 @@ public class LanTransferActivity extends BaseActivity {
     private LinearLayout exportBox;
     private TextView exportSummary;
 
+    // ---------------- 安装状态跟踪 ----------------
+
+    /**
+     * 正在安装的 APK 文件名（null 表示当前没有安装任务）。
+     *
+     * 为什么需要：安装过程要经历「启用无障碍 → 写会话 → commit → 等系统回传」，
+     * 大包可能十几秒。原来这期间界面没有任何变化，用户以为没点成功，会重复点。
+     * 加上这个字段后，列表项会显示「安装中…」并禁用点击与删除。
+     */
+    private volatile String installingName;
+
+    /** 当前安装会话 id，用于过滤不属于本次的广播回传。 */
+    private volatile int currentSessionId = -1;
+
+    /** 等系统确认超时的保护计时器：超过这个时间没回传就解锁界面。 */
+    private Runnable installTimeoutTask;
+
+    /** 是否已注册 PACKAGE_ADDED 监听。 */
+    private boolean installReceiverRegistered = false;
+
+    /** 监听 PACKAGE_ADDED，只有收到它才是真的装完了。 */
+    private final BroadcastReceiver pkgAddedReceiver = new BroadcastReceiver() {        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null) {
+                return;
+            }
+            String action = intent.getAction();
+            if (!Intent.ACTION_PACKAGE_ADDED.equals(action)
+                    && !Intent.ACTION_PACKAGE_REPLACED.equals(action)) {
+                return;
+            }
+            // 只有当前有安装任务时才关心
+            if (installingName == null) {
+                return;
+            }
+            String pkg = intent.getData() == null ? null : intent.getData().getSchemeSpecificPart();
+            Log.i("LynkMgr", "PACKAGE_ADDED/REPLACED: " + pkg);
+            clearInstallState("安装完成：" + (pkg == null ? installingName : pkg));
+        }
+    };
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -116,6 +160,18 @@ public class LanTransferActivity extends BaseActivity {
         log("上传目录：" + uploadDir.getAbsolutePath());
         log("导出目录：" + exportDir.getAbsolutePath());
         registerNetCallback();
+        // 监听应用安装完成：只有 PACKAGE_ADDED / PACKAGE_REPLACED 才是真装完，
+        // PackageInstaller 的 STATUS_SUCCESS 只代表会话提交成功，语义不同。
+        try {
+            IntentFilter af = new IntentFilter();
+            af.addAction(Intent.ACTION_PACKAGE_ADDED);
+            af.addAction(Intent.ACTION_PACKAGE_REPLACED);
+            af.addDataScheme("package");
+            registerReceiver(pkgAddedReceiver, af);
+            installReceiverRegistered = true;
+        } catch (Throwable t) {
+            Log.w("LynkMgr", "注册 PACKAGE_ADDED 失败", t);
+        }
         refreshAll();
         requestWifiPermissionsIfNeeded();
         refreshWifiState();
@@ -459,6 +515,8 @@ public class LanTransferActivity extends BaseActivity {
         super.onResume();
         refreshAll();
         refreshWifiState();
+        // 挂上安装结果监听：Receiver 收到回传后转到这里处理
+        InstallResultReceiver.setListener(installListener);
         // 每次回到页面都查一次安装权限：用户可能刚在安装弹窗上点了取消，
         // 那种情况下权限会变成 deny，必须立刻让他看到。
         refreshPermBar();
@@ -505,6 +563,13 @@ public class LanTransferActivity extends BaseActivity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        // 摘掉监听，避免 Activity 不在前台时还被回调
+        InstallResultReceiver.clearListener(installListener);
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
         // 注意：这里不再主动 stopServer()。
@@ -515,8 +580,80 @@ public class LanTransferActivity extends BaseActivity {
             wifiDirect.release();
             wifiDirect = null;
         }
+        // 注销 PACKAGE_ADDED 监听
+        if (installReceiverRegistered) {
+            try {
+                unregisterReceiver(pkgAddedReceiver);
+            } catch (Throwable ignored) {
+            }
+            installReceiverRegistered = false;
+        }
+        InstallResultReceiver.clearListener(installListener);
+        if (installTimeoutTask != null) {
+            ui.removeCallbacks(installTimeoutTask);
+            installTimeoutTask = null;
+        }
         stopForegroundShell();
     }
+
+    /**
+     * 处理 PackageInstaller 的回传结果。
+     *
+     * 三种情况：
+     *   PENDING_USER_ACTION → 界面马上要弹确认框，状态保持「安装中」
+     *   SUCCESS             → 会话提交成功，但仍要等 PACKAGE_ADDED 才算装完
+     *   其它                 → 失败，立即解锁并提示原因
+     */
+    private final InstallResultReceiver.Listener installListener =
+            new InstallResultReceiver.Listener() {
+        @Override
+        public void onInstallResult(int status, String message, int sessionId) {
+            // 过滤不属于本次任务的回传
+            int expected = currentSessionId;
+            if (sessionId >= 0 && expected >= 0 && sessionId != expected) {
+                Log.i("LynkMgr", "忽略非本次会话的回传 session=" + sessionId
+                        + " 期望=" + expected);
+                return;
+            }
+            if (status == android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                // 确认框即将弹出，保持「安装中」不要解锁
+                log("系统请求确认，正在自动点击安装…");
+                return;
+            }
+            if (status == android.content.pm.PackageInstaller.STATUS_SUCCESS) {
+                // 会话成功但还没装完，继续等 PACKAGE_ADDED
+                log("系统已接受安装请求，等待实际安装完成…");
+                return;
+            }
+            // 其它都是失败，直接解锁
+            String hint;
+            switch (status) {
+                case android.content.pm.PackageInstaller.STATUS_FAILURE_ABORTED:
+                    hint = "安装被中止";
+                    break;
+                case android.content.pm.PackageInstaller.STATUS_FAILURE_BLOCKED:
+                    hint = "被系统拦截（可能缺授权）";
+                    break;
+                case android.content.pm.PackageInstaller.STATUS_FAILURE_CONFLICT:
+                    hint = "与已安装版本冲突，需先卸载旧版";
+                    break;
+                case android.content.pm.PackageInstaller.STATUS_FAILURE_INCOMPATIBLE:
+                    hint = "与当前系统不兼容";
+                    break;
+                case android.content.pm.PackageInstaller.STATUS_FAILURE_INVALID:
+                    hint = "APK 无效或已损坏";
+                    break;
+                case android.content.pm.PackageInstaller.STATUS_FAILURE_STORAGE:
+                    hint = "存储空间不足";
+                    break;
+                default:
+                    hint = "安装失败（" + status + "）";
+                    break;
+            }
+            clearInstallState(hint + (message == null || message.isEmpty()
+                    ? "" : "：" + message));
+        }
+    };
 
     /** 拉起前台 Service，把进程优先级钉住，避免后台被回收导致上传卡死。 */
     private void startForegroundShell() {
@@ -1244,33 +1381,71 @@ public class LanTransferActivity extends BaseActivity {
 
     /** 展示修复命令，可一键复制。 */
     private void showPermFixDialog() {
-        final String cmd = "adb shell appops set " + getPackageName()
-                + " REQUEST_INSTALL_PACKAGES allow";
-        new AlertDialog.Builder(this)
-                .setTitle("安装权限被关闭")
-                .setMessage("系统把「安装未知应用」关掉了，所以点记录只会显示"
+        String pkg = getPackageName();
+        String cmd = "adb shell appops set " + pkg + " REQUEST_INSTALL_PACKAGES allow";
+        showCmdQrDialog("安装权限被关闭",
+                "系统把「安装未知应用」关掉了，所以点记录只会显示"
                         + "「已提交安装」但没有后续。\n\n"
-                        + "这通常是因为之前在安装弹窗上点了「取消」或「设置」。\n\n"
-                        + "在电脑上执行下面这条命令恢复：\n\n"
-                        + cmd + "\n\n"
-                        + "执行后不用重装，回到本页点记录即可安装。\n"
-                        + "重启车机也不会失效。")
-                .setPositiveButton("复制命令", (d, w) -> {
-                    try {
-                        ClipboardManager cm = (ClipboardManager)
-                                getSystemService(Context.CLIPBOARD_SERVICE);
-                        cm.setPrimaryClip(ClipData.newPlainText("cmd", cmd));
-                        toast("已复制");
-                    } catch (Throwable t) {
-                        toast("复制失败，请手动记录");
-                    }
-                })
-                .setNeutralButton("重新检测", (d, w) -> refreshPermBar())
-                .setNegativeButton("关闭", null)
-                .show();
+                        + "这通常是因为之前在安装弹窗上点了「取消」或「设置」。"
+                        + "在电脑上执行下面这条命令即可恢复。",
+                new String[]{cmd},
+                cmd,
+                "执行后不用重装，回到本页点记录即可安装。重启车机也不会失效。");
     }
 
-    // ---------------- 上传记录 ----------------
+    // ---------------- 安装状态 ----------------
+
+    /**
+     * 标记开始安装：列表项显示「安装中…」，禁用点击与删除。
+     *
+     * 必须放在 installApk 的最前面同步调用，让用户点下去立刻看到反应。
+     */
+    private void markInstalling(final String name) {
+        installingName = name;
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                refreshAll();
+                toast("开始安装：" + name);
+            }
+        });
+        // 保护：90 秒后无论有没有回传都解锁，避免界面永久卡在"安装中"
+        if (installTimeoutTask != null) {
+            ui.removeCallbacks(installTimeoutTask);
+        }
+        installTimeoutTask = new Runnable() {
+            @Override
+            public void run() {
+                if (installingName != null && installingName.equals(name)) {
+                    Log.w("LynkMgr", "安装状态超时未回传，强制解锁");
+                    clearInstallState("安装状态未知，请检查应用是否已装上");
+                }
+            }
+        };
+        ui.postDelayed(installTimeoutTask, 90_000);
+    }
+
+    /**
+     * 结束安装状态：清空标记、刷新列表、取消超时计时器。
+     */
+    private void clearInstallState(final String message) {
+        installingName = null;
+        currentSessionId = -1;
+        if (installTimeoutTask != null) {
+            ui.removeCallbacks(installTimeoutTask);
+            installTimeoutTask = null;
+        }
+        ui.post(new Runnable() {
+            @Override
+            public void run() {
+                refreshAll();
+                if (message != null && !message.isEmpty()) {
+                    log(message);
+                    toast(message);
+                }
+            }
+        });
+    }
 
     /** 直接扫描目录，文件在即在记录在，无需额外持久化。 */
     private void refreshAll() {
@@ -1348,9 +1523,20 @@ public class LanTransferActivity extends BaseActivity {
 
         SimpleDateFormat fmt = new SimpleDateFormat("MM-dd HH:mm", Locale.getDefault());
         final boolean isApk = f.getName().toLowerCase(Locale.US).endsWith(".apk");
-        String metaText = sizeText(f.length()) + " · " + fmt.format(new Date(f.lastModified()))
-                + (isApk ? " · 点击安装" : "");
-        TextView meta = tv(metaText, 11, isApk ? OK : MUTED, false);
+        // 这个文件是否正在安装
+        final boolean isInstalling = installingName != null && installingName.equals(f.getName());
+
+        String metaText;
+        int metaColor;
+        if (isInstalling) {
+            metaText = "安装中…  请稍候，系统正在处理";
+            metaColor = WARN;
+        } else {
+            metaText = sizeText(f.length()) + " · " + fmt.format(new Date(f.lastModified()))
+                    + (isApk ? " · 点击安装" : "");
+            metaColor = isApk ? OK : MUTED;
+        }
+        TextView meta = tv(metaText, 11, metaColor, isInstalling);
         meta.setPadding(0, dp(3), 0, 0);
         col.addView(meta);
 
@@ -1367,15 +1553,23 @@ public class LanTransferActivity extends BaseActivity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
         dlp.leftMargin = dp(12);
         row.addView(del, dlp);
-        del.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                confirmDelete(f);
-            }
-        });
+        if (isInstalling) {
+            // 安装中禁止删除：文件正在被系统读取，删了会让安装失败
+            del.setEnabled(false);
+            del.setAlpha(0.35f);
+            del.setText("安装中");
+            del.setTextColor(WARN);
+        } else {
+            del.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    confirmDelete(f);
+                }
+            });
+        }
 
         // 整行点击即安装（仅 APK）。删除按钮自己消费点击，不会误触。
-        if (isApk) {
+        if (isApk && !isInstalling) {
             row.setClickable(true);
             row.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -1383,6 +1577,10 @@ public class LanTransferActivity extends BaseActivity {
                     installApk(f);
                 }
             });
+        } else if (isInstalling) {
+            // 安装中整行不可点，避免重复触发
+            row.setClickable(false);
+            row.setAlpha(0.85f);
         }
         return row;
     }
@@ -1393,6 +1591,13 @@ public class LanTransferActivity extends BaseActivity {
             toast("只能安装 .apk 文件");
             return;
         }
+        // 防止重复点击：已有任务在跑就忽略
+        if (installingName != null) {
+            toast("正在安装 " + installingName + "，请稍候");
+            return;
+        }
+        // 立刻标记，让用户点下去就看到「安装中…」，而不是十几秒空白
+        markInstalling(f.getName());
         // 先在后台线程查真实 appops 状态，避免在主线程跑命令卡界面。
         new Thread(new Runnable() {
             @Override
@@ -1402,6 +1607,8 @@ public class LanTransferActivity extends BaseActivity {
                     @Override
                     public void run() {
                         if ("deny".equals(mode) || "ignored".equals(mode)) {
+                            // 权限被拒，清掉安装中状态，否则列表永远卡在「安装中」
+                            clearInstallState(null);
                             refreshPermBar();
                             showPermFixDialog();
                             return;
@@ -1441,31 +1648,113 @@ public class LanTransferActivity extends BaseActivity {
     }
 
     /**
-     * 授权缺失时的提示。
+     * 授权缺失时的提示（两条命令都缺）。
      *
      * 不弹「去设置」——车机上那个页面不存在，点了只会 Toast「打不开设置页」，
-     * 用户白折腾。直接把唯一可行的一行 adb 命令给出来。
+     * 用户白折腾。也不提供「复制命令」按钮：车机上复制了没有终端可以粘贴，
+     * 真正的路径是手机扫码 → 手机上复制 → 发到电脑执行。
      */
     private void showInstallPermHelp() {
-        String cmd = "adb shell appops set " + getPackageName()
-                + " REQUEST_INSTALL_PACKAGES allow";
+        String pkg = getPackageName();
+        String cmdA = "adb shell appops set " + pkg + " REQUEST_INSTALL_PACKAGES allow";
+        String cmdB = "adb shell pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS";
+        showCmdQrDialog("首次使用：两条授权命令",
+                "系统还没允许本应用安装 APK，也缺少写系统设置的权限。\n"
+                        + "这台车机的原厂设置里没有「安装未知应用」这一页，"
+                        + "只能在电脑上执行一次下面的命令。",
+                new String[]{cmdA, cmdB},
+                cmdA + " && " + cmdB,
+                "两条都要执行。执行完回来自动恢复，重启车机也不会失效。");
+    }
+
+    /**
+     * 通用「命令 + 二维码」弹窗。
+     *
+     * 设计要点：
+     *   · 不提供复制按钮 —— 车机上复制无法粘贴执行，只会误导。
+     *   · 二维码编码「单行合并命令」—— 两行文本的换行常被扫描器或聊天软件吞掉，
+     *     粘贴到终端会变成一行不可执行的乱码。合并成一行用 && 串联最稳。
+     *   · 界面上仍按条展示，方便人眼核对包名与权限名。
+     *
+     * @param lines   逐条展示的命令（1 条或 2 条）
+     * @param qrText  二维码里编码的文本（通常是 lines 用 && 合并）
+     */
+    private void showCmdQrDialog(String title, String intro,
+                                 String[] lines, String qrText, String tail) {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(10), dp(20), dp(6));
+
+        TextView introTv = tv(intro, 12, TEXT, false);
+        introTv.setLineSpacing(dp(3), 1f);
+        content.addView(introTv);
+
+        TextView steps = tv("① 车机连电脑，车机上弹「允许 USB 调试」→ 点允许\n"
+                + "② 手机扫下方二维码，复制那一整行命令\n"
+                + "③ 发到电脑终端粘贴执行", 12, MUTED, false);
+        steps.setPadding(0, dp(10), 0, dp(4));
+        steps.setLineSpacing(dp(3), 1f);
+        content.addView(steps);
+
+        // 二维码：白色圆角底衬，给扫码器留干净的静默区
+        int qrPx = dp(230);
+        Bitmap qrBmp = QrUtil.make(qrText, qrPx);
+        if (qrBmp != null) {
+            LinearLayout wrap = new LinearLayout(this);
+            wrap.setBackground(box(0xFFFFFFFF, 12));
+            int wp = dp(10);
+            wrap.setPadding(wp, wp, wp, wp);
+
+            ImageView qr = new ImageView(this);
+            qr.setImageBitmap(qrBmp);
+            qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            wrap.addView(qr, new LinearLayout.LayoutParams(qrPx, qrPx));
+
+            LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            wlp.gravity = Gravity.CENTER_HORIZONTAL;
+            wlp.topMargin = dp(12);
+            wlp.bottomMargin = dp(4);
+            content.addView(wrap, wlp);
+
+            TextView hint = tv("扫出后复制整行，发到电脑粘贴", 11, MUTED, false);
+            hint.setGravity(Gravity.CENTER);
+            hint.setPadding(0, 0, 0, dp(10));
+            content.addView(hint);
+        }
+
+        // 逐条命令展示（便于核对，不可点复制）
+        for (int i = 0; i < lines.length; i++) {
+            if (lines.length > 1) {
+                TextView label = tv("命令 " + (i + 1), 11, WARN, true);
+                label.setPadding(0, dp(8), 0, dp(4));
+                content.addView(label);
+            }
+            TextView code = tv(lines[i], 11, 0xFF9BE08A, false);
+            code.setTypeface(android.graphics.Typeface.MONOSPACE);
+            code.setTextIsSelectable(true);
+            code.setBackground(box(0xFF0C1014, 8));
+            int p = dp(10);
+            code.setPadding(p, dp(9), p, dp(9));
+            code.setLineSpacing(dp(3), 1f);
+            content.addView(code);
+        }
+
+        if (tail != null && !tail.isEmpty()) {
+            TextView tailTv = tv(tail, 11, MUTED, false);
+            tailTv.setPadding(0, dp(10), 0, dp(4));
+            tailTv.setLineSpacing(dp(2), 1f);
+            content.addView(tailTv);
+        }
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(content, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         new AlertDialog.Builder(this)
-                .setTitle("需要一次性授权")
-                .setMessage("系统还没允许本应用安装 APK。\n\n"
-                        + "这台车机的原厂设置里没有「安装未知应用」这一页，\n"
-                        + "所以只能在电脑上执行一次下面的命令：\n\n"
-                        + cmd + "\n\n"
-                        + "执行完回来直接点记录即可，重启车机也不会失效。")
-                .setPositiveButton("复制命令", (d, w) -> {
-                    try {
-                        ClipboardManager cm = (ClipboardManager)
-                                getSystemService(Context.CLIPBOARD_SERVICE);
-                        cm.setPrimaryClip(ClipData.newPlainText("cmd", cmd));
-                        toast("已复制，粘到电脑终端执行");
-                    } catch (Throwable t) {
-                        toast("复制失败，请手动记录");
-                    }
-                })
+                .setTitle(title)
+                .setView(sv)
+                .setPositiveButton("重新检测", (d, w) -> refreshPermBar())
                 .setNegativeButton("关闭", null)
                 .show();
     }
@@ -1512,6 +1801,7 @@ public class LanTransferActivity extends BaseActivity {
                     // 用户手指点不动，只能干等到超时被判取消——非常困惑。
                     // 改为明确失败 + 可重试。
                     android.util.Log.w("LynkMgr", "无障碍助手未就绪，取消本次提交");
+                    clearInstallState(null);
                     ui.post(new Runnable() {
                         @Override
                         public void run() {
@@ -1567,6 +1857,8 @@ public class LanTransferActivity extends BaseActivity {
                             : android.app.PendingIntent.FLAG_UPDATE_CURRENT;
                     android.app.PendingIntent pending = android.app.PendingIntent.getBroadcast(
                             LanTransferActivity.this, sessionId, cb, flags);
+                    // 记下本次会话 id，Receiver 用它过滤不属于本次的回传
+                    currentSessionId = sessionId;
                     session.commit(pending.getIntentSender());
                     android.util.Log.i("LynkMgr", "会话已提交 id=" + sessionId);
                 } catch (Throwable t) {
@@ -1592,12 +1884,14 @@ public class LanTransferActivity extends BaseActivity {
                     @Override
                     public void run() {
                         if (e == null) {
-                            log("已提交安装：" + f.getName());
+                            // 会话提交成功，但应用还没装上。
+                            // 状态保持「安装中」，等 PACKAGE_ADDED 才算完成。
+                            log("已提交系统安装：" + f.getName() + "（等待系统处理）");
                         } else {
                             // 会话失败时不再回头调 installByIntent，
                             // 否则两条路互相兜底会无限递归。
                             log("会话安装失败：" + e);
-                            toast("安装启动失败，请重试");
+                            clearInstallState("安装启动失败：" + e);
                         }
                     }
                 });

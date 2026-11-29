@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -31,6 +32,7 @@ import android.widget.EditText;
 import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -49,6 +51,7 @@ public class MainActivity extends BaseActivity {
     private static final int TEXT = 0xFFE8EDF2;
     private static final int MUTED = 0xFF8A97A6;
     private static final int OK = 0xFF4CAF50;
+    private static final int WARN = 0xFFE6A23C;
     private static final int LINE = 0xFF2C343E;
 
     /** 反馈邮箱。 */
@@ -810,38 +813,119 @@ public class MainActivity extends BaseActivity {
         }
     }
 
-    /** 新车上需要执行的两条命令，一次性给全。 */
+    /**
+     * 新车首次使用的授权引导。
+     *
+     * 二维码里编码的是「单行可执行命令」：
+     *   原来放两行（\n 分隔），扫码得到的文本换行经常被扫描器或聊天软件吞掉，
+     *   粘到终端变成一行执行不了，或者只执行了前半条。
+     *   现在改成用 && 串联成一行，复制一次、粘贴一次就两条都跑完。
+     *
+     * 不再提供「复制命令」按钮：车机上复制了也没法粘贴执行，
+     * 真正的用法是手机扫码 → 手机上复制 → 发到电脑。
+     */
     private void showSetupGuide() {
-        String pkg = getPackageName();
-        final String cmd =
-                "adb shell appops set " + pkg + " REQUEST_INSTALL_PACKAGES allow\n"
-                        + "adb shell pm grant " + pkg
+        final String pkg = getPackageName();
+
+        // 单行命令：两个 adb 调用用 && 串联，终端里一次粘贴全搞定。
+        // 不用引号包裹，避免手机键盘把 " 换成中文引号导致命令失效。
+        final String cmdOneLine =
+                "adb shell appops set " + pkg + " REQUEST_INSTALL_PACKAGES allow"
+                        + " && adb shell pm grant " + pkg
                         + " android.permission.WRITE_SECURE_SETTINGS";
+
+        // 界面上分两行展示，便于人眼核对（二维码里是上面那行合并版）
+        final String cmdLineA =
+                "adb shell appops set " + pkg + " REQUEST_INSTALL_PACKAGES allow";
+        final String cmdLineB =
+                "adb shell pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS";
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(20), dp(10), dp(20), dp(6));
+
+        // ---- 步骤说明 ----
+        content.addView(tv("本应用要能装 APK，需要两个授权。这台车机的设置里没有对应页面，"
+                + "只能用 adb 授一次（重启不丢，卸载才需要重做）。", 12, TEXT, false));
+
+        TextView steps = tv(
+                "① 车机连电脑，车机上弹「允许 USB 调试」→ 点允许\n"
+                        + "② 手机扫下方二维码，复制那一整行命令\n"
+                        + "③ 发到电脑终端粘贴执行，回到本页会自检恢复",
+                12, MUTED, false);
+        steps.setPadding(0, dp(8), 0, dp(4));
+        content.addView(steps);
+
+        // ---- 二维码 ----
+        final int qrPx = dp(240);
+        Bitmap qrBmp = QrUtil.make(cmdOneLine, qrPx);
+        if (qrBmp != null) {
+            // 白色圆角底衬，让二维码和深色界面之间有干净的边界，
+            // 扫码识别率也更高（深色模块 + 纯白静默区）。
+            LinearLayout qrWrap = new LinearLayout(this);
+            qrWrap.setBackground(box(0xFFFFFFFF, 12));
+            int wp = dp(10);
+            qrWrap.setPadding(wp, wp, wp, wp);
+
+            ImageView qr = new ImageView(this);
+            qr.setImageBitmap(qrBmp);
+            qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            qrWrap.addView(qr, new LinearLayout.LayoutParams(qrPx, qrPx));
+
+            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            qlp.gravity = Gravity.CENTER_HORIZONTAL;
+            qlp.topMargin = dp(14);
+            qlp.bottomMargin = dp(6);
+            content.addView(qrWrap, qlp);
+
+            TextView qrHint = tv("手机相机 / 微信扫一扫，扫出后复制整行", 11, MUTED, false);
+            qrHint.setGravity(Gravity.CENTER);
+            qrHint.setPadding(0, 0, 0, dp(12));
+            content.addView(qrHint);
+        }
+
+        // ---- 命令文本（分两行展示，便于核对）----
+        content.addView(sectionLabel("命令 ①"));
+        content.addView(codeBox(cmdLineA));
+
+        content.addView(sectionLabel("命令 ②"));
+        content.addView(codeBox(cmdLineB));
+
+        TextView tail = tv("两条都要执行。在电脑终端里可以一次粘贴：先跑 ①，再跑 ②。",
+                11, MUTED, false);
+        tail.setPadding(0, dp(10), 0, dp(4));
+        content.addView(tail);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(content, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         new AlertDialog.Builder(this)
-                .setTitle("新车首次使用：跑一次这两条命令")
-                .setMessage("本应用要能装 APK，需要两个授权。这台车机的设置里"
-                        + "没有对应页面，只能用 adb 授一次（重启不丢，卸载才需要重做）。\n\n"
-                        + "1) 车机连电脑，车机弹「允许 USB 调试」→ 点允许\n"
-                        + "2) 电脑终端执行：\n\n"
-                        + cmd + "\n\n"
-                        + "第一条：允许本应用发起安装\n"
-                        + "第二条：允许本应用自动点掉系统安装框上的「安装」按钮"
-                        + "（那个按钮有防点击保护，手指点不动）\n\n"
-                        + "执行完不用重装，回到本页红条会自动消失。")
-                .setPositiveButton("复制命令", (d, w) -> {
-                    try {
-                        android.content.ClipboardManager cm =
-                                (android.content.ClipboardManager)
-                                        getSystemService(Context.CLIPBOARD_SERVICE);
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("cmd", cmd));
-                        toast("已复制，粘到电脑终端执行");
-                    } catch (Throwable t) {
-                        toast("复制失败，请手动记录");
-                    }
-                })
-                .setNeutralButton("重新检测", (d, w) -> refreshSetupBanner())
+                .setTitle("首次使用：两条授权命令")
+                .setView(sv)
+                .setPositiveButton("重新检测", (d, w) -> refreshSetupBanner())
                 .setNegativeButton("关闭", null)
                 .show();
+    }
+
+    /** 弹窗里的小节标题。 */
+    private TextView sectionLabel(String text) {
+        TextView t = tv(text, 11, WARN, true);
+        t.setPadding(0, dp(8), 0, dp(4));
+        return t;
+    }
+
+    /** 弹窗里的命令展示块：深色底、等宽字体、可选中。 */
+    private TextView codeBox(String cmd) {
+        TextView code = tv(cmd, 11, 0xFF9BE08A, false);
+        code.setTypeface(Typeface.MONOSPACE);
+        code.setTextIsSelectable(true);
+        code.setBackground(box(0xFF0C1014, 8));
+        int p = dp(10);
+        code.setPadding(p, dp(9), p, dp(9));
+        code.setLineSpacing(dp(3), 1f);
+        return code;
     }
 
     /**
@@ -1125,6 +1209,9 @@ public class MainActivity extends BaseActivity {
         loading = true;
         setRefreshState(true, "刷新中…");
         stats.setText(isRefresh ? "正在刷新应用列表…" : "正在读取应用列表…");
+        // 图标框是 84dp，按当前（1.75 倍）密度换算成实际像素，供图标栅格化使用
+        final android.content.res.Resources res = getResources();
+        final int iconPx = Math.max(1, Math.round(84 * res.getDisplayMetrics().density));
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -1155,7 +1242,8 @@ public class MainActivity extends BaseActivity {
                                 a.label = pi.packageName;
                             }
                             try {
-                                a.icon = ai.loadIcon(pm);
+                                // 取最高密度资源并按实际显示像素栅格化，避免放大发虚
+                                a.icon = IconLoader.load(pm, ai, iconPx, res);
                             } catch (Throwable ignored) {
                                 // 图标拿不到就留空，名字和包名照常显示
                             }
@@ -1468,13 +1556,18 @@ public class MainActivity extends BaseActivity {
             toast("拿不到 APK 路径");
             return;
         }
-        final File base = getExternalFilesDir(null);
+        // 直接落到公共下载目录，和「传文件」页的「导出文件」是同一处，
+        // 避免导出后要等下次打开传文件页才看得到（旧版写私有目录再迁移）。
+        File base = android.os.Environment.getExternalStoragePublicDirectory(
+                android.os.Environment.DIRECTORY_DOWNLOADS);
+        if (base == null) {
+            base = getExternalFilesDir(null);
+        }
         if (base == null) {
             toast("外部存储不可用");
             return;
         }
-        // 统一落在应用私有目录的 export/ 下：卸载应用时系统会连目录一起删，不会遗留。
-        final File dir = new File(base, "export");
+        final File dir = new File(base, "导出文件");
         if (!dir.exists()) {
             dir.mkdirs();
         }

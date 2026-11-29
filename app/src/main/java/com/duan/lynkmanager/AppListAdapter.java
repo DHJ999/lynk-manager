@@ -1,6 +1,8 @@
 package com.duan.lynkmanager;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -150,8 +152,12 @@ public class AppListAdapter extends BaseAdapter {
             icon = iconCache.get(a.pkg);
             if (icon == null && a.pkg != null) {
                 try {
-                    icon = ctx.getPackageManager().getApplicationIcon(a.pkg);
-                    iconCache.put(a.pkg, icon);
+                    PackageManager pm = ctx.getPackageManager();
+                    ApplicationInfo ai = pm.getApplicationInfo(a.pkg, 0);
+                    icon = IconLoader.load(pm, ai, dp(84), ctx.getResources());
+                    if (icon != null) {
+                        iconCache.put(a.pkg, icon);
+                    }
                 } catch (Throwable ignored) {
                     icon = null;
                 }

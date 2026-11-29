@@ -7,11 +7,14 @@
 <p align="center">
   <img src="https://img.shields.io/badge/language-Java-orange?logo=openjdk&logoColor=white" alt="language">
   <img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-orange" alt="license">
-  <img src="https://img.shields.io/github/v/release/DHJ999/lynk-manager?display_name=tag&sort=semver" alt="version">
+  <img src="https://img.shields.io/badge/version-1.1.1-2ea44f" alt="version">
   <img src="https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white" alt="android">
 </p>
 
 ---
+
+> **适用范围**：本项目仅在 **2025 款领克 03 车机（`CS11_A4`，Android 11）**
+> 上实测通过，其他车型未验证。
 
 领克车机的应用管理工具：列出应用、卸载、强停、导出 APK，内置 ADB 开关，
 还能局域网传 APK 并直接安装。
@@ -80,6 +83,8 @@ adb shell pm grant com.duan.lynkmanager android.permission.WRITE_SECURE_SETTINGS
 ```
 或者双击 `scripts/grant-perms.bat`（Git Bash 用 `grant-perms.sh`），自动执行并验证。
 
+没接电脑时也可以点应用顶部的红色提示条：弹窗里有二维码，扫码得到用 `&&` 合并成一行的命令，手机上复制后发到电脑粘贴执行即可。
+
 | 命令 | 作用 | 不做会怎样 |
 |---|---|---|
 | `appops ... allow` | 允许发起安装 | 点装记录直接被系统拒绝 |
@@ -101,7 +106,6 @@ adb shell pm grant com.duan.lynkmanager android.permission.WRITE_SECURE_SETTINGS
 | 应用网格 | 图标、名称、包名、版本/大小；系统应用橙色、用户应用蓝色 |
 | 搜索筛选 | 按名称或包名实时过滤；全部 / 用户 / 系统 |
 | 点击卡片 | 强制停止 / 卸载 / 导出 APK / 应用详情（系统应用不显示卸载） |
-| 刷新 | 重扫已装应用，保留当前搜索和筛选 |
 
 ### ADB 开关
 
@@ -119,7 +123,7 @@ adb shell pm grant com.duan.lynkmanager android.permission.WRITE_SECURE_SETTINGS
 
 进页面自动启动服务，手机连同一 WiFi 后浏览器访问，方向双向。
 
-**用法**：点「启动服务」→ 屏幕出现两个二维码 → 手机扫①连热点 → 扫②打开上传页 → 选 APK 上传。
+**用法**：进入页面会自动尝试启动；没自动起来时点「启动服务」。屏幕出现两个二维码 → 手机扫①连热点 → 扫②打开上传页 → 选 APK 上传。
 
 | 地址 | 作用 |
 |---|---|
@@ -185,22 +189,28 @@ release 用 debug 签名，仅供自用，不能上架。
 
 ```
 app/src/main/java/com/duan/lynkmanager/
-  MainActivity.java          应用列表、搜索、筛选、操作菜单
+  MainActivity.java          应用列表、搜索、筛选、操作菜单、首次授权引导
   AppListAdapter.java        卡片渲染
   AppInfo.java               数据模型
   BaseActivity.java          密度放大（UI_SCALE = 1.75）
-  AdbSwitchActivity.java     ADB 开关页
+  AgreementActivity.java     首次启动的用户协议与免责声明
+  IconLoader.java            图标按最高密度加载并栅格化，避免放大发虚
+  QrUtil.java                二维码生成（授权命令、传文件地址）
+  AdbSwitchActivity.java     旧版 ADB 开关页（界面未接入，仅复用权限常量）
   LanTransferActivity.java   传文件页：二维码、上传下载、安装
   SimpleHttpServer.java      极简 HTTP 服务（上传/下载/multipart 解析）
   WifiDirect.java            热点启停、连网
   FileManagerActivity.java   文件管理页：浏览、复制、移动、删除、安装
   FileListAdapter.java       文件列表渲染
   FileEntry.java             文件项数据模型
+  FolderIconView.java        文件夹图形
   ApkProvider.java           暴露 .apk 给系统安装器
   InstallClickService.java   无障碍服务，代点系统「安装」按钮
   InstallResultReceiver.java 安装结果回调
   TransferService.java       前台服务，防止后台被杀
   BootReceiver.java          开机自动开 ADB
+  UninstallActivity.java     清理下载目录/缓存后拉起系统卸载
+  LynkApp.java               Application 入口
 scripts/
   grant-perms.bat/.sh        一键授权脚本
 ```
@@ -252,6 +262,38 @@ scripts/
 | 文件管理需存储权限 | 首次进入会申请；被拒绝过则需 adb 授权两条 `pm grant` |
 | 部分目录不可写 | `/sdcard/Android/data` 下其它应用的目录受系统保护 |
 | 系统设置卸载不清理下载目录 | 见上方「卸载时的清理行为」，Android 平台限制 |
+
+### 车型兼容性
+
+**已验证：** 2025 款领克 03 车机（`CS11_A4`）
+
+```
+SoC        msmnile_gvmq（高通 SA8155）
+系统        Android 11（SDK 30）
+屏幕        2560×1600 @ 160dpi
+SELinux    Permissive
+```
+
+**其他车型未验证。** 以下三项会影响能否正常使用，换车型前建议先确认：
+
+| 依赖项 | 本车情况 | 换车型的风险 |
+|---|---|---|
+| `targetSdk=25` 绕开安装权限 | 原厂无「安装未知应用」设置页，只能靠降低 targetSdk | 不同 ROM 策略不同 |
+| 「安装」按钮防点击过滤 | 按钮带 `filterTouchesWhenObscured`，只能用无障碍代点 | 可能没这个限制，也可能更严 |
+| SELinux Permissive | ADB 开关靠普通应用直接 `setprop` | Enforcing 机型上该功能会失败 |
+
+自查命令：
+
+```bash
+adb shell getprop ro.build.version.release   # 系统版本，Android 11 附近最匹配
+adb shell getenforce                         # 需为 Permissive 才能用 ADB 开关
+adb shell cmd package query-activities -a android.settings.MANAGE_UNKNOWN_APP_SOURCES
+                                             # 返回真实设置页说明权限模型更宽松
+```
+
+## 更新日志
+
+各版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可
 
