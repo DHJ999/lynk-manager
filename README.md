@@ -7,7 +7,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/language-Java-orange?logo=openjdk&logoColor=white" alt="language">
   <img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-orange" alt="license">
-  <img src="https://img.shields.io/badge/version-1.1.1-2ea44f" alt="version">
+  <img src="https://img.shields.io/badge/version-1.1.2-2ea44f" alt="version">
   <img src="https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white" alt="android">
 </p>
 

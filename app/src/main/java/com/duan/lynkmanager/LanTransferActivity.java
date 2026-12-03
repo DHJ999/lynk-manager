@@ -1389,7 +1389,6 @@ public class LanTransferActivity extends BaseActivity {
                         + "这通常是因为之前在安装弹窗上点了「取消」或「设置」。"
                         + "在电脑上执行下面这条命令即可恢复。",
                 new String[]{cmd},
-                cmd,
                 "执行后不用重装，回到本页点记录即可安装。重启车机也不会失效。");
     }
 
@@ -1651,8 +1650,9 @@ public class LanTransferActivity extends BaseActivity {
      * 授权缺失时的提示（两条命令都缺）。
      *
      * 不弹「去设置」——车机上那个页面不存在，点了只会 Toast「打不开设置页」，
-     * 用户白折腾。也不提供「复制命令」按钮：车机上复制了没有终端可以粘贴，
-     * 真正的路径是手机扫码 → 手机上复制 → 发到电脑执行。
+     * 用户白折腾。也不提供「复制命令」按钮和二维码：
+     *   · 车机上复制了没有终端可以粘贴
+     *   · 二维码那套（手机扫码 → 发给电脑）已被 LynkAdbTool 的一键授权取代
      */
     private void showInstallPermHelp() {
         String pkg = getPackageName();
@@ -1663,24 +1663,21 @@ public class LanTransferActivity extends BaseActivity {
                         + "这台车机的原厂设置里没有「安装未知应用」这一页，"
                         + "只能在电脑上执行一次下面的命令。",
                 new String[]{cmdA, cmdB},
-                cmdA + " && " + cmdB,
                 "两条都要执行。执行完回来自动恢复，重启车机也不会失效。");
     }
 
     /**
-     * 通用「命令 + 二维码」弹窗。
+     * 通用「授权命令」弹窗。
      *
      * 设计要点：
+     *   · 不放二维码 —— LynkAdbTool 已有一键授权按钮，扫码再去电脑粘贴这一步多余。
      *   · 不提供复制按钮 —— 车机上复制无法粘贴执行，只会误导。
-     *   · 二维码编码「单行合并命令」—— 两行文本的换行常被扫描器或聊天软件吞掉，
-     *     粘贴到终端会变成一行不可执行的乱码。合并成一行用 && 串联最稳。
-     *   · 界面上仍按条展示，方便人眼核对包名与权限名。
+     *   · 命令按条展示，方便人眼核对包名与权限名，也可手动选中复制到任意终端。
      *
-     * @param lines   逐条展示的命令（1 条或 2 条）
-     * @param qrText  二维码里编码的文本（通常是 lines 用 && 合并）
+     * @param lines 逐条展示的命令（1 条或 2 条）
      */
     private void showCmdQrDialog(String title, String intro,
-                                 String[] lines, String qrText, String tail) {
+                                 String[] lines, String tail) {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(20), dp(10), dp(20), dp(6));
@@ -1689,39 +1686,21 @@ public class LanTransferActivity extends BaseActivity {
         introTv.setLineSpacing(dp(3), 1f);
         content.addView(introTv);
 
-        TextView steps = tv("① 车机连电脑，车机上弹「允许 USB 调试」→ 点允许\n"
-                + "② 手机扫下方二维码，复制那一整行命令\n"
-                + "③ 发到电脑终端粘贴执行", 12, MUTED, false);
-        steps.setPadding(0, dp(10), 0, dp(4));
+        // 首选：ADB 工具一键授权。扫码那一套已经多余了，不再提供二维码。
+        TextView recommended = tv(
+                "推荐：用 LynkAdbTool 的「⚡ 一键授权 Lynk 管家」按钮，点一下就好。",
+                12, OK, false);
+        recommended.setPadding(0, dp(10), 0, dp(6));
+        recommended.setLineSpacing(dp(3), 1f);
+        content.addView(recommended);
+
+        TextView steps = tv("也可以手动执行下面的命令：\n"
+                + "① 车机连电脑，车机上弹「允许 USB 调试」→ 点允许\n"
+                + "② 把命令粘到对应终端执行\n"
+                + "③ 回到本页点「重新检测」", 12, MUTED, false);
+        steps.setPadding(0, dp(4), 0, dp(4));
         steps.setLineSpacing(dp(3), 1f);
         content.addView(steps);
-
-        // 二维码：白色圆角底衬，给扫码器留干净的静默区
-        int qrPx = dp(230);
-        Bitmap qrBmp = QrUtil.make(qrText, qrPx);
-        if (qrBmp != null) {
-            LinearLayout wrap = new LinearLayout(this);
-            wrap.setBackground(box(0xFFFFFFFF, 12));
-            int wp = dp(10);
-            wrap.setPadding(wp, wp, wp, wp);
-
-            ImageView qr = new ImageView(this);
-            qr.setImageBitmap(qrBmp);
-            qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            wrap.addView(qr, new LinearLayout.LayoutParams(qrPx, qrPx));
-
-            LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            wlp.gravity = Gravity.CENTER_HORIZONTAL;
-            wlp.topMargin = dp(12);
-            wlp.bottomMargin = dp(4);
-            content.addView(wrap, wlp);
-
-            TextView hint = tv("扫出后复制整行，发到电脑粘贴", 11, MUTED, false);
-            hint.setGravity(Gravity.CENTER);
-            hint.setPadding(0, 0, 0, dp(10));
-            content.addView(hint);
-        }
 
         // 逐条命令展示（便于核对，不可点复制）
         for (int i = 0; i < lines.length; i++) {

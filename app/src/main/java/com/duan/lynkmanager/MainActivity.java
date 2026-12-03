@@ -816,85 +816,64 @@ public class MainActivity extends BaseActivity {
     /**
      * 新车首次使用的授权引导。
      *
-     * 二维码里编码的是「单行可执行命令」：
-     *   原来放两行（\n 分隔），扫码得到的文本换行经常被扫描器或聊天软件吞掉，
-     *   粘到终端变成一行执行不了，或者只执行了前半条。
-     *   现在改成用 && 串联成一行，复制一次、粘贴一次就两条都跑完。
-     *
-     * 不再提供「复制命令」按钮：车机上复制了也没法粘贴执行，
-     * 真正的用法是手机扫码 → 手机上复制 → 发到电脑。
+     * 只展示命令文本，不再放二维码：
+     *   ADB 工具已经提供「一键授权 Lynk 管家」按钮，用户直接点就行，
+     *   扫码再到电脑粘贴这套流程成了多余的一步。
+     *   保留文本是为了让用户能核对命令内容，或手动粘到任意终端工具里执行。
      */
     private void showSetupGuide() {
         final String pkg = getPackageName();
 
-        // 单行命令：两个 adb 调用用 && 串联，终端里一次粘贴全搞定。
-        // 不用引号包裹，避免手机键盘把 " 换成中文引号导致命令失效。
-        final String cmdOneLine =
+        // 电脑终端版：带 adb shell 前缀。
+        // 用 && 串成单行，粘贴一次两条都跑完；不加引号，避免手机键盘把 " 换成中文引号。
+        final String cmdPc =
                 "adb shell appops set " + pkg + " REQUEST_INSTALL_PACKAGES allow"
                         + " && adb shell pm grant " + pkg
                         + " android.permission.WRITE_SECURE_SETTINGS";
 
-        // 界面上分两行展示，便于人眼核对（二维码里是上面那行合并版）
-        final String cmdLineA =
-                "adb shell appops set " + pkg + " REQUEST_INSTALL_PACKAGES allow";
-        final String cmdLineB =
-                "adb shell pm grant " + pkg + " android.permission.WRITE_SECURE_SETTINGS";
+        // 车机终端工具版（ZCode 等的 shell 模式）：不能带 adb shell。
+        // 那些工具本身已经通过 adb 连上车机，再写 adb shell 会让车机去调不存在的 adb 命令，
+        // 报 device 'xxx' not found。
+        final String cmdOnDevice =
+                "appops set " + pkg + " REQUEST_INSTALL_PACKAGES allow"
+                        + " && pm grant " + pkg
+                        + " android.permission.WRITE_SECURE_SETTINGS";
 
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(20), dp(10), dp(20), dp(6));
 
-        // ---- 步骤说明 ----
-        content.addView(tv("本应用要能装 APK，需要两个授权。这台车机的设置里没有对应页面，"
-                + "只能用 adb 授一次（重启不丢，卸载才需要重做）。", 12, TEXT, false));
+        // ---- 首选方式：用 ADB 工具一键授权 ----
+        TextView recommended = tv(
+                "推荐：用 LynkAdbTool 的「⚡ 一键授权 Lynk 管家」按钮，点一下就好，"
+                        + "不用手打命令。", 12, OK, false);
+        recommended.setLineSpacing(dp(3), 1f);
+        content.addView(recommended);
 
+        // ---- 备选：手动执行命令 ----
         TextView steps = tv(
-                "① 车机连电脑，车机上弹「允许 USB 调试」→ 点允许\n"
-                        + "② 手机扫下方二维码，复制那一整行命令\n"
-                        + "③ 发到电脑终端粘贴执行，回到本页会自检恢复",
+                "也可以手动执行下面两条命令（二选一）：\n"
+                        + "① 车机连电脑，车机上弹「允许 USB 调试」→ 点允许\n"
+                        + "② 选下面的命令粘贴到对应终端执行\n"
+                        + "③ 回到本页点「重新检测」",
                 12, MUTED, false);
-        steps.setPadding(0, dp(8), 0, dp(4));
+        steps.setPadding(0, dp(10), 0, dp(6));
+        steps.setLineSpacing(dp(3), 1f);
         content.addView(steps);
 
-        // ---- 二维码 ----
-        final int qrPx = dp(240);
-        Bitmap qrBmp = QrUtil.make(cmdOneLine, qrPx);
-        if (qrBmp != null) {
-            // 白色圆角底衬，让二维码和深色界面之间有干净的边界，
-            // 扫码识别率也更高（深色模块 + 纯白静默区）。
-            LinearLayout qrWrap = new LinearLayout(this);
-            qrWrap.setBackground(box(0xFFFFFFFF, 12));
-            int wp = dp(10);
-            qrWrap.setPadding(wp, wp, wp, wp);
+        // ---- 方式一：电脑终端 ----
+        content.addView(sectionLabel("方式一 · 电脑终端（cmd / PowerShell / Terminal）"));
+        content.addView(codeBox(cmdPc));
 
-            ImageView qr = new ImageView(this);
-            qr.setImageBitmap(qrBmp);
-            qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            qrWrap.addView(qr, new LinearLayout.LayoutParams(qrPx, qrPx));
+        // ---- 方式二：车机终端工具 ----
+        content.addView(sectionLabel("方式二 · 车机终端工具（ZCode 等，shell 模式）"));
+        content.addView(codeBox(cmdOnDevice));
 
-            LinearLayout.LayoutParams qlp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            qlp.gravity = Gravity.CENTER_HORIZONTAL;
-            qlp.topMargin = dp(14);
-            qlp.bottomMargin = dp(6);
-            content.addView(qrWrap, qlp);
-
-            TextView qrHint = tv("手机相机 / 微信扫一扫，扫出后复制整行", 11, MUTED, false);
-            qrHint.setGravity(Gravity.CENTER);
-            qrHint.setPadding(0, 0, 0, dp(12));
-            content.addView(qrHint);
-        }
-
-        // ---- 命令文本（分两行展示，便于核对）----
-        content.addView(sectionLabel("命令 ①"));
-        content.addView(codeBox(cmdLineA));
-
-        content.addView(sectionLabel("命令 ②"));
-        content.addView(codeBox(cmdLineB));
-
-        TextView tail = tv("两条都要执行。在电脑终端里可以一次粘贴：先跑 ①，再跑 ②。",
-                11, MUTED, false);
+        TextView tail = tv("两种方式选一个执行即可，效果相同。\n"
+                + "注意：车机终端工具（如 ZCode）的 shell 模式不要带 adb shell 前缀，"
+                + "否则会报 device not found。", 11, MUTED, false);
         tail.setPadding(0, dp(10), 0, dp(4));
+        tail.setLineSpacing(dp(2), 1f);
         content.addView(tail);
 
         ScrollView sv = new ScrollView(this);
@@ -1380,32 +1359,63 @@ public class MainActivity extends BaseActivity {
     private void showActions(final AppInfo a) {
         // 系统应用不提供卸载入口：无 root 无法真正卸载，误点只会拉起失败的卸载界面。
         final boolean sys = a.system;
-        String[] items = sys
-                ? new String[]{"强制停止", "导出 APK", "应用详情"}
-                : new String[]{"强制停止", "卸载", "导出 APK", "应用详情"};
+        // 「打开」放第一项：最常用，且对系统/用户应用都适用。
+        // 其余项顺序保持原样，用户习惯不变。
+        final String[] items = sys
+                ? new String[]{"打开", "强制停止", "导出 APK", "应用详情"}
+                : new String[]{"打开", "强制停止", "卸载", "导出 APK", "应用详情"};
         new AlertDialog.Builder(this)
                 .setTitle(a.label + "\n" + a.pkg)
                 .setItems(items, (d, which) -> {
-                    if (which == 0) {
-                        forceStop(a);
-                    } else if (sys) {
-                        if (which == 1) {
-                            exportApk(a);
-                        } else {
-                            details(a);
-                        }
-                    } else {
-                        if (which == 1) {
+                    // 按名称分发而不是下标：以后增删菜单项不会错位
+                    String pick = items[which];
+                    switch (pick) {
+                        case "打开":
+                            launchApp(a);
+                            break;
+                        case "强制停止":
+                            forceStop(a);
+                            break;
+                        case "卸载":
                             uninstall(a);
-                        } else if (which == 2) {
+                            break;
+                        case "导出 APK":
                             exportApk(a);
-                        } else {
+                            break;
+                        case "应用详情":
                             details(a);
-                        }
+                            break;
+                        default:
+                            break;
                     }
                 })
                 .setNegativeButton("取消", null)
                 .show();
+    }
+
+    /**
+     * 打开应用主界面。
+     *
+     * 用 getLaunchIntentForPackage 拿它自己的启动入口，而不是硬拼 ACTION_MAIN 的 Intent：
+     *   · 启动入口的 Activity 名各应用不同，硬拼容易匹配到多个候选
+     *   · getLaunchIntentForPackage 会带上正确的 category 和 flags
+     *
+     * 拿不到 launcher intent 说明这个包没有可启动界面（服务类/库类应用），
+     * 这种情况给出明确提示，而不是抛异常。
+     */
+    private void launchApp(AppInfo a) {
+        try {
+            Intent it = getPackageManager().getLaunchIntentForPackage(a.pkg);
+            if (it == null) {
+                toast(a.label + " 没有可启动的界面");
+                return;
+            }
+            // 从本应用启动时补 NEW_TASK，避免因 taskAffinity 导致的重建问题
+            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(it);
+        } catch (Throwable t) {
+            toast("打开失败：" + t.getClass().getSimpleName());
+        }
     }
 
     private void forceStop(AppInfo a) {
