@@ -1,5 +1,25 @@
 # 更新日志
 
+## 1.1.3 — 2026-12-20
+
+### 修复
+
+- **iPhone 局域网传文件完整适配**：
+  - 上传页 `input[type=file]` 取消 `accept` 属性并改为透明铺满选区（直接命中用户手势，解决 iOS 文件选择器置灰或点不动的问题）
+  - 多批次选包不再清空旧 `input.value` 或将其移出 DOM，改为原地降层保留并新建空 `input`（避免 iOS Safari 使已有 `File` 句柄失效）；上传期间同时摘除 `<label for>` 与拦截点击防止穿透重选
+  - 修复前端在 `HTTP 413` / `SKIP` / `ERROR` 响应下陷入无限重传死循环的问题，失败中止时不将进度条假置为 100%，并将进度日志改为单行原地刷新
+  - 服务端支持 `Transfer-Encoding: chunked`，改用流式解码与 128 KB 滑动缓冲直接落盘（上限 1 GB），消除整包缓冲进堆内存导致的 OOM 风险
+  - 兼容 iOS 空 `filename`、无扩展名、`.bin`、`.apk.1` 等命名以及 RFC 5987 `+` 号 / 大小写参数；落盘前增加 0 字节、ZIP 魔数与 `AndroidManifest.xml` 内容校验兜底
+  - 消除并发上传 `rejectedNames` 与重名写入竞态，补充 Socket 读超时、`HEAD`、`OPTIONS` 与 `Expect: 100-continue`
+- **后台传文件与热点生命周期对齐**：将 `SimpleHttpServer` 与 `WifiDirect` 托管进 `TransferService`，返回主界面不再误关热点或泄漏端口；修复 `WifiDirect.onStopped()` 未清凭据与权限异常捕获
+- **重启车机后 ADB 指示不准**：四项（厂商开关明确为 1、adbd 在跑、`sys.usb.config` 与可读时的 `persist.vendor.usb.config` 均带 adb token）全满足才显示「已通」；单击直接列出缺项，长按按是否真通决定开关方向；开机进软件与开关后延迟两次刷新
+- **开机自动开 ADB 不生效**：`BootReceiver` 补写 `sys.usb.config=adb` 让 init 当场重配 USB gadget，改用 `goAsync()` 在后台线程执行
+
+### 改进
+
+- 车机开热点状态与上传页补充 iPhone 连接提示（弹「无互联网连接」选「继续使用无线局域网」、允许「本地网络」权限、传大包保持亮屏）
+- 异步化 `MainActivity.toggleAdb` 阻塞调用并清理冗余方法与 Lint 警告
+
 ## 1.1.2 — 2026-12-03
 
 ### 新增

@@ -7,7 +7,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/language-Java-orange?logo=openjdk&logoColor=white" alt="language">
   <img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-orange" alt="license">
-  <img src="https://img.shields.io/badge/version-1.1.2-2ea44f" alt="version">
+  <img src="https://img.shields.io/badge/version-1.1.3-2ea44f" alt="version">
   <img src="https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white" alt="android">
 </p>
 
@@ -113,9 +113,11 @@ adb shell pm grant com.duan.lynkmanager android.permission.WRITE_SECURE_SETTINGS
 
 | 操作 | 效果 |
 |---|---|
-| 单击 | 只读，弹面板显示 adb_enabled / 厂商开关 / adbd / USB 配置 |
+| 单击 | 只读，弹面板显示 adb_enabled / 厂商开关 / adbd / USB 配置 / 厂商 USB 配置 |
 | 长按 | 真正开关，二次确认后写三个属性 |
 | 三态 | 绿=已通，黄=待开启，红=未通 |
+
+判定按四项同时成立才算已通：厂商开关=1、adbd 在跑、`sys.usb.config` 与 `persist.vendor.usb.config` 都带 adb token，重启后持久属性残留不会误报。开机自动开启会补写 `sys.usb.config=adb`，让 init 重新配置 USB gadget。
 
 开 ADB 会让 USB 重新枚举，电脑端掉线约 1 分钟，属正常现象。
 

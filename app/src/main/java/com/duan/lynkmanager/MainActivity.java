@@ -115,10 +115,29 @@ public class MainActivity extends BaseActivity {
         }
     }
 
+    private final Runnable adbRefreshTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!isFinishing() && !isDestroyed()) {
+                updateAdbButton();
+            }
+        }
+    };
+
+    private void scheduleAdbRefresh(long delay1Ms, long delay2Ms) {
+        ui.removeCallbacks(adbRefreshTask);
+        ui.postDelayed(adbRefreshTask, delay1Ms);
+        ui.postDelayed(adbRefreshTask, delay2Ms);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
         updateAdbButton();
+        // 刚开机就进软件时，开机广播和厂商 USB 服务可能还没跑完，
+        // 首帧读到的可能是中间状态。延迟再刷两次，让指示落到真实状态，
+        // 不用退出重进。
+        scheduleAdbRefresh(2500, 6000);
         // 每次回到主界面都查一次授权状态：用户可能刚在电脑上跑完 adb 命令，
         // 切回来红条应当自动消失，不用重启应用。
         refreshSetupBanner();
@@ -156,6 +175,18 @@ public class MainActivity extends BaseActivity {
                 }
             }, 1500);
         }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        ui.removeCallbacks(adbRefreshTask);
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        ui.removeCallbacksAndMessages(null);
     }
 
     /**
@@ -615,25 +646,64 @@ public class MainActivity extends BaseActivity {
         }
     }
 
-    private void updateAdbButton() {
-        boolean granted = hasSecurePerm();
-        // 只看系统设置值就显示「已开」会误导：这台车机上 adb_enabled=1
-        // 但 USB 配置里没有 adb 时电脑根本连不上。
-        // 这里同时读 USB 配置、adbd 状态和厂商开关，三者都通才算真开。
-        String usbCfg = readUsbConfig();
-        String adbd = readAdbdState();
-        String vendorAdb = readVendorAdbEnable();
-        boolean usbHasAdb = usbCfg != null && usbCfg.contains("adb");
-        boolean adbdUp = "running".equals(adbd);
-        // 厂商属性不存在（"(空)"/"?"）时不当成关闭，避免误判别的机型
-        boolean vendorKnown = "0".equals(vendorAdb) || "1".equals(vendorAdb);
-        boolean vendorOn = !vendorKnown || "1".equals(vendorAdb);
+    /** USB 配置里是否真的带 adb 功能（按 token 匹配，避免 "adb_off" 之类子串误判）。 */
+    private static boolean hasAdbToken(String cfg) {
+        if (cfg == null) {
+            return false;
+        }
+        for (String t : cfg.toLowerCase(java.util.Locale.US).split("[^a-z0-9_]")) {
+            if ("adb".equals(t)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
-        if (usbHasAdb && adbdUp && vendorOn) {
+    /**
+     * ADB 是否真的开着。
+     *
+     * 实测坑：重启车机后 adb_enabled、persist.sv.debug.adb_enable、
+     * persist.sys.usb.config 这些持久值都还在，sys.usb.config 也可能仍写着
+     * adb、adbd 也在跑，但厂商 USB 服务开机后会按 persist.vendor.usb.config
+     * 重新配 gadget，里面没有 adb 时电脑根本连不上 —— 只看前几项就会显示
+     * 「已通」而实际是关的。
+     * 所以这里要求四项同时成立才算真开：
+     *   ① 厂商开关明确为 1（空/未知不再当成开）
+     *   ② adbd 在跑
+     *   ③ sys.usb.config 带 adb token
+     *   ④ 厂商 USB 配置可读时也必须带 adb token（读不到才不拦）
+     */
+    private boolean isAdbReallyOn() {
+        if (!"1".equals(readVendorAdbEnable())) {
+            return false;
+        }
+        if (!"running".equals(readAdbdState())) {
+            return false;
+        }
+        if (!hasAdbToken(readUsbConfig())) {
+            return false;
+        }
+        String vendorCfg = readVendorUsbConfig();
+        boolean vendorCfgKnown = vendorCfg != null
+                && !vendorCfg.isEmpty() && !"(空)".equals(vendorCfg) && !"?".equals(vendorCfg);
+        return !vendorCfgKnown || hasAdbToken(vendorCfg);
+    }
+
+    private void updateAdbButton() {
+        if (adbBtn == null) {
+            return;
+        }
+        boolean granted = hasSecurePerm();
+        boolean reallyOn = isAdbReallyOn();
+        boolean channelUp = !reallyOn && hasAdbToken(readUsbConfig())
+                && "running".equals(readAdbdState());
+
+        if (reallyOn) {
             adbBtn.setText("ADB 已通");
             adbBtn.setBackground(box(OK, 10));
-        } else if (usbHasAdb && adbdUp) {
-            // 通道在、但厂商开关是关的：长按可以一键写开
+        } else if (channelUp) {
+            // 属性看着像开、但没全通（典型：重启后厂商配置把 adb 挤掉了）。
+            // 显示待开启，长按会重新写一遍把通道真正打开。
             adbBtn.setText("ADB 待开启");
             adbBtn.setBackground(box(0xFFD8A03C, 10));
         } else {
@@ -973,7 +1043,6 @@ public class MainActivity extends BaseActivity {
         String vendorCfg = readVendorUsbConfig();
         String vendorAdb = readVendorAdbEnable();
         String adbd = readAdbdState();
-        boolean usbHasAdb = usbCfg != null && usbCfg.contains("adb");
 
         StringBuilder sb = new StringBuilder();
         sb.append("系统设置 adb_enabled：").append(settingsVal).append('\n');
@@ -984,12 +1053,26 @@ public class MainActivity extends BaseActivity {
         sb.append("写入权限：").append(granted ? "已授予" : "未授予").append('\n');
         sb.append('\n');
 
-        if (usbHasAdb && "running".equals(adbd)) {
+        if (isAdbReallyOn()) {
             sb.append("结论：ADB 通道当前是通的。");
         } else {
-            sb.append("结论：ADB 通道当前不通。");
-            sb.append("\n注意：系统设置值即使显示为「开」，只要 USB 配置里没有 adb，");
-            sb.append("电脑就连不上 —— 这台车机的开关由厂商这一套决定。");
+            sb.append("结论：ADB 当前没真正打开。");
+            // 把缺哪一项直接说出来，重启后「显示开、实际关」就是卡在其中一项
+            if (!"1".equals(vendorAdb)) {
+                sb.append("\n· 厂商开关不是 1（重启会被厂商清掉，adb_enabled 的残留值不算数）");
+            }
+            if (!"running".equals(adbd)) {
+                sb.append("\n· adbd 没在跑");
+            }
+            if (!hasAdbToken(usbCfg)) {
+                sb.append("\n· 当前 USB 配置里没有 adb");
+            }
+            boolean vendorCfgKnown = vendorCfg != null && !vendorCfg.isEmpty()
+                    && !"(空)".equals(vendorCfg) && !"?".equals(vendorCfg);
+            if (vendorCfgKnown && !hasAdbToken(vendorCfg)) {
+                sb.append("\n· 厂商 USB 配置里没有 adb（开机后 gadget 按它配，电脑连不上）");
+            }
+            sb.append("\n长按按钮可以重新写一遍，把通道真正打开。");
         }
         sb.append("\n\n单击只读；长按可以直接开启/关闭 ADB（会掉线约 1 分钟）。");
 
@@ -1008,7 +1091,9 @@ public class MainActivity extends BaseActivity {
      * 把风险明确写在按钮上，而不是让人误以为是普通开关。
      */
     private void confirmToggleAdb() {
-        final boolean willTurnOn = !"1".equals(readVendorAdbEnable());
+        // 按「是否真通」决定方向：重启后属性残留看着像开、实际没通时，
+        // 长按应该是重新打开，而不是顺着残留值去「关闭」。
+        final boolean willTurnOn = !isAdbReallyOn();
         String action = willTurnOn ? "开启" : "关闭";
 
         StringBuilder msg = new StringBuilder();
@@ -1051,51 +1136,65 @@ public class MainActivity extends BaseActivity {
      *   ③ sys.usb.config=adb           让 init 立即重配 USB（会掉线几十秒）
      */
     private void toggleAdb() {
-        final boolean turnOn = !"1".equals(readVendorAdbEnable());
+        final boolean turnOn = !isAdbReallyOn();
         final String flag = turnOn ? "1" : "0";
+        Toast.makeText(this, turnOn ? "正在开启 ADB…" : "正在关闭 ADB…",
+                Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final String r1 = sh("setprop persist.sv.debug.adb_enable " + flag);
+                final String r2 = turnOn ? sh("setprop persist.sys.usb.config adb") : "";
+                final String r3 = turnOn ? sh("setprop sys.usb.config adb") : "";
 
-        String r1 = sh("setprop persist.sv.debug.adb_enable " + flag);
-        String r2 = "";
-        String r3 = "";
-        if (turnOn) {
-            r2 = sh("setprop persist.sys.usb.config adb");
-            r3 = sh("setprop sys.usb.config adb");
-        }
+                // Settings 值同步一份，让系统设置页显示一致（它不是生效开关，但能避免自相矛盾）
+                try {
+                    Settings.Global.putInt(getContentResolver(),
+                            Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1);
+                    Settings.Global.putInt(getContentResolver(),
+                            Settings.Global.ADB_ENABLED, turnOn ? 1 : 0);
+                } catch (Throwable ignored) {
+                }
 
-        // Settings 值同步一份，让系统设置页显示一致（它不是生效开关，但能避免自相矛盾）
-        try {
-            Settings.Global.putInt(getContentResolver(),
-                    Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 1);
-            Settings.Global.putInt(getContentResolver(),
-                    Settings.Global.ADB_ENABLED, turnOn ? 1 : 0);
-        } catch (Throwable ignored) {
-        }
+                final String now = readVendorAdbEnable();
+                final String adbd = readAdbdState();
+                final String usbCfg = readUsbConfig();
+                final boolean ok = (turnOn && "1".equals(now)) || (!turnOn && "0".equals(now));
+                android.util.Log.i("LynkMgr", "toggleAdb on=" + turnOn
+                        + " r1=" + r1 + " r2=" + r2 + " r3=" + r3);
 
-        String now = readVendorAdbEnable();
-        boolean ok = (turnOn && "1".equals(now)) || (!turnOn && "0".equals(now));
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
+                        StringBuilder msg = new StringBuilder();
+                        msg.append(turnOn ? "已尝试开启" : "已尝试关闭").append('\n');
+                        msg.append(ok ? "回读校验：成功\n" : "回读校验：未生效\n");
+                        msg.append("厂商开关 = ").append(now).append('\n');
+                        msg.append("adbd = ").append(adbd).append('\n');
+                        msg.append("USB 配置 = ").append(usbCfg);
+                        if (turnOn) {
+                            msg.append("\n\nUSB 会重新枚举，电脑端大约 1 分钟后恢复。");
+                        }
+                        if (!ok) {
+                            msg.append("\n\n命令回执：\n").append(r1).append('\n').append(r3);
+                        }
 
-        StringBuilder msg = new StringBuilder();
-        msg.append(turnOn ? "已尝试开启" : "已尝试关闭").append('\n');
-        msg.append(ok ? "回读校验：成功\n" : "回读校验：未生效\n");
-        msg.append("厂商开关 = ").append(now).append('\n');
-        msg.append("adbd = ").append(readAdbdState()).append('\n');
-        msg.append("USB 配置 = ").append(readUsbConfig());
-        if (turnOn) {
-            msg.append("\n\nUSB 会重新枚举，电脑端大约 1 分钟后恢复。");
-        }
-        if (!ok) {
-            msg.append("\n\n命令回执：\n").append(r1).append('\n').append(r3);
-        }
+                        new AlertDialog.Builder(MainActivity.this)
+                                .setTitle("ADB " + (turnOn ? "开启" : "关闭"))
+                                .setMessage(msg.toString())
+                                .setPositiveButton("知道了", null)
+                                .show();
 
-        new AlertDialog.Builder(this)
-                .setTitle("ADB " + (turnOn ? "开启" : "关闭"))
-                .setMessage(msg.toString())
-                .setPositiveButton("知道了", null)
-                .show();
-
-        android.util.Log.i("LynkMgr", "toggleAdb on=" + turnOn
-                + " r1=" + r1 + " r2=" + r2 + " r3=" + r3);
-        updateAdbButton();
+                        updateAdbButton();
+                        // USB 重新枚举要几秒，立即读到的还是旧状态，延迟再刷两次落定。
+                        scheduleAdbRefresh(3000, 8000);
+                    }
+                });
+            }
+        }, "lynk-toggle-adb").start();
     }
 
     // ---------------- 数据 ----------------
@@ -1313,7 +1412,8 @@ public class MainActivity extends BaseActivity {
     }
 
     private void applyFilter() {
-        String q = search == null ? "" : search.getText().toString().trim().toLowerCase();
+        String q = search == null ? "" : search.getText().toString().trim()
+                .toLowerCase(java.util.Locale.ROOT);
         shown.clear();
         for (AppInfo a : all) {
             if (mode == 1 && a.system) {
@@ -1323,8 +1423,8 @@ public class MainActivity extends BaseActivity {
                 continue;
             }
             if (!q.isEmpty()) {
-                String label = a.label == null ? "" : a.label.toLowerCase();
-                String pkg = a.pkg == null ? "" : a.pkg.toLowerCase();
+                String label = a.label == null ? "" : a.label.toLowerCase(java.util.Locale.ROOT);
+                String pkg = a.pkg == null ? "" : a.pkg.toLowerCase(java.util.Locale.ROOT);
                 if (!label.contains(q) && !pkg.contains(q)) {
                     continue;
                 }

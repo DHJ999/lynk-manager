@@ -17,7 +17,6 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
-import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.Log;
 import android.util.TypedValue;
@@ -31,10 +30,6 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-
-import com.google.zxing.BarcodeFormat;
-import com.google.zxing.common.BitMatrix;
-import com.google.zxing.qrcode.QRCodeWriter;
 
 import java.io.File;
 import java.net.Inet4Address;
@@ -72,6 +67,7 @@ public class LanTransferActivity extends BaseActivity {
     private TextView wifiState;
     /** 车机开热点 / 连手机热点的执行者。 */
     private WifiDirect wifiDirect;
+    private android.net.ConnectivityManager.NetworkCallback netCallback;
     /** ① 连热点用的二维码（WIFI: 协议）。 */
     private ImageView qrWifiView;
     private TextView qrWifiCaption;
@@ -156,7 +152,12 @@ public class LanTransferActivity extends BaseActivity {
         migrateOldDir(new File(oldBase, "export"), exportDir);
         setContentView(buildUi());
         statusView.setText("未启动");
-        wifiDirect = new WifiDirect(this);
+        ensureWifiDirect();
+        server = TransferService.getServer();
+        if (wifiDirect != null && wifiDirect.isHotspotActive()) {
+            hotSsid = wifiDirect.getHotSsid();
+            hotPass = wifiDirect.getHotPass();
+        }
         log("上传目录：" + uploadDir.getAbsolutePath());
         log("导出目录：" + exportDir.getAbsolutePath());
         registerNetCallback();
@@ -309,8 +310,15 @@ public class LanTransferActivity extends BaseActivity {
         }).start();
     }
 
+    private WifiDirect ensureWifiDirect() {
+        if (wifiDirect == null) {
+            wifiDirect = TransferService.getOrCreateWifi(this);
+        }
+        return wifiDirect;
+    }
+
     private boolean isWifiNic(String name) {
-        String n = name == null ? "" : name.toLowerCase();
+        String n = name == null ? "" : name.toLowerCase(Locale.US);
         return n.startsWith("wlan") || n.startsWith("ap")
                 || n.startsWith("swlan") || n.startsWith("softap")
                 || n.startsWith("wifi");
@@ -351,7 +359,7 @@ public class LanTransferActivity extends BaseActivity {
         }
         String payload = "WIFI:T:WPA;S:" + escapeWifi(hotSsid)
                 + ";P:" + escapeWifi(hotPass) + ";;";
-        Bitmap bm = makeQr(payload, Math.min(720, dp(220)));
+        Bitmap bm = QrUtil.make(payload, Math.min(720, dp(220)));
         qrWifiView.setImageBitmap(bm);
         qrWifiView.setVisibility(View.VISIBLE);
         if (qrWifiCaption != null) {
@@ -392,12 +400,13 @@ public class LanTransferActivity extends BaseActivity {
 
     /** 车机开热点：手机扫屏幕上的 WiFi 码即可连上。 */
     private void startCarHotspot() {
-        if (wifiDirect == null) {
+        WifiDirect wd = ensureWifiDirect();
+        if (wd == null) {
             return;
         }
         log("正在开热点…");
         toast("正在开热点…");
-        wifiDirect.startHotspot(new WifiDirect.Callback() {
+        wd.startHotspot(new WifiDirect.Callback() {
             @Override
             public void onHotspotStarted(String ssid, String pass) {
                 hotSsid = ssid;
@@ -433,11 +442,15 @@ public class LanTransferActivity extends BaseActivity {
         ui.postDelayed(new Runnable() {
             @Override
             public void run() {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
                 String ip = localIp();
                 if (ip != null) {
                     log("网络就绪：" + ip);
                     refreshWifiState();
-                    if (server == null || !server.isRunning()) {
+                    SimpleHttpServer cur = TransferService.getServer();
+                    if (cur == null || !cur.isRunning()) {
                         startServer();
                     }
                     return;
@@ -484,11 +497,12 @@ public class LanTransferActivity extends BaseActivity {
     }
 
     private void joinHotspot(String ssid, String pass) {
-        if (wifiDirect == null) {
+        WifiDirect wd = ensureWifiDirect();
+        if (wd == null) {
             return;
         }
         log("正在连接 " + ssid + " …");
-        wifiDirect.joinNetwork(ssid, pass, new WifiDirect.Callback() {
+        wd.joinNetwork(ssid, pass, new WifiDirect.Callback() {
             @Override
             public void onHotspotStarted(String s, String p) {
             }
@@ -517,49 +531,32 @@ public class LanTransferActivity extends BaseActivity {
         refreshWifiState();
         // 挂上安装结果监听：Receiver 收到回传后转到这里处理
         InstallResultReceiver.setListener(installListener);
-        // 每次回到页面都查一次安装权限：用户可能刚在安装弹窗上点了取消，
-        // 那种情况下权限会变成 deny，必须立刻让他看到。
-        refreshPermBar();
-        // 预启用无障碍助手：不要等用户点「安装」才启用。
-        // 实测应用被 force-stop 后无障碍服务要几秒才被系统重新绑定，
-        // 如果在点安装的那一刻才启用，确认界面弹出时助手还没 ready，
-        // 只能靠重试补救。提前到进页面就启用，用户上传/选文件那几十秒里
-        // 服务早已连上，点安装即可立刻代点。
-        if (readInstallOpMode().equals("allow") || readInstallOpMode().equals("default")) {
-            final boolean[] done = {false};
+        // 每次回到页面在后台线程查一次安装权限，兼顾红条提示与无障碍预启用，避免重复 IPC 卡主线程
+        refreshPermBar(true);
+
+        server = TransferService.getServer();
+        if (server != null && server.isRunning()) {
+            attachRunningServer();
+        } else {
+            // 一进页面就尝试自动拉起服务：有地址就起服务，没地址就引导去连网。
             ui.postDelayed(new Runnable() {
                 @Override
                 public void run() {
-                    if (done[0]) {
+                    if (isFinishing() || isDestroyed()) {
                         return;
                     }
-                    done[0] = true;
-                    new Thread(new Runnable() {
-                        @Override
-                        public void run() {
-                            // 只启用，不武装：此时用户还没点安装，
-                            // 武装会让助手去点别的应用的安装窗口。
-                            enableInstallClickService(false);
-                            android.util.Log.i("LynkMgr", "无障碍助手已预启用（未武装）");
-                        }
-                    }).start();
+                    SimpleHttpServer cur = TransferService.getServer();
+                    if (cur != null && cur.isRunning()) {
+                        server = cur;
+                        attachRunningServer();
+                        return;
+                    }
+                    if (localIp() != null) {
+                        startServer();
+                    }
                 }
-            }, 500);
+            }, 600);
         }
-        // 一进页面就尝试自动拉起服务：有地址就起服务，没地址就引导去连网。
-        // 用户不需要理解「WiFi 状体 -> IP -> 端口」这一串，点了就能用。
-        ui.postDelayed(new Runnable() {
-            @Override
-            public void run() {
-                if (server != null && server.isRunning()) {
-                    refreshAddrIfRunning();
-                    return;
-                }
-                if (localIp() != null) {
-                    startServer();
-                }
-            }
-        }, 600);
     }
 
     @Override
@@ -572,14 +569,20 @@ public class LanTransferActivity extends BaseActivity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        // 注意：这里不再主动 stopServer()。
-        // 原因：onDestroy 在「按返回退出」时也会调用，但用户往往只是切走一会儿，
-        // 手机那侧可能还在传。服务跟着前台 Service 的生命周期走，
-        // 由 stopServer()（用户点停止）或 TransferService 被系统销毁来收尾。
-        if (wifiDirect != null) {
-            wifiDirect.release();
-            wifiDirect = null;
+        ui.removeCallbacksAndMessages(null);
+        unregisterNetCallback();
+        // 注意：服务正在运行时不再主动停服或释放热点，
+        // 只摘除 Activity 的日志监听（避免内存泄漏）；
+        // 真正的停服由用户点「停止服务」或 TransferService 被系统销毁时统一收尾。
+        if (server != null) {
+            server.setListener(null);
         }
+        SimpleHttpServer cur = TransferService.getServer();
+        if (cur == null || !cur.isRunning()) {
+            TransferService.stopAll();
+            stopForegroundShell();
+        }
+        wifiDirect = null;
         // 注销 PACKAGE_ADDED 监听
         if (installReceiverRegistered) {
             try {
@@ -589,11 +592,7 @@ public class LanTransferActivity extends BaseActivity {
             installReceiverRegistered = false;
         }
         InstallResultReceiver.clearListener(installListener);
-        if (installTimeoutTask != null) {
-            ui.removeCallbacks(installTimeoutTask);
-            installTimeoutTask = null;
-        }
-        stopForegroundShell();
+        installTimeoutTask = null;
     }
 
     /**
@@ -679,15 +678,78 @@ public class LanTransferActivity extends BaseActivity {
 
     // ---------------- 服务 ----------------
 
+    private final Runnable refreshRecordsTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!isFinishing() && !isDestroyed()) {
+                refreshAll();
+            }
+        }
+    };
+
+    private final SimpleHttpServer.Listener serverListener = new SimpleHttpServer.Listener() {
+        @Override
+        public void onEvent(final String msg) {
+            ui.post(new Runnable() {
+                @Override
+                public void run() {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    log(msg);
+                    if (msg != null && msg.startsWith("收到 ")) {
+                        ui.removeCallbacks(refreshRecordsTask);
+                        ui.postDelayed(refreshRecordsTask, 400);
+                    }
+                }
+            });
+        }
+    };
+
+    private void attachRunningServer() {
+        if (server == null || !server.isRunning()) {
+            return;
+        }
+        server.setListener(serverListener);
+        WifiDirect wd = ensureWifiDirect();
+        if (wd != null && wd.isHotspotActive()) {
+            hotSsid = wd.getHotSsid();
+            hotPass = wd.getHotPass();
+            showWifiQr();
+        }
+        List<String[]> cands = listLocalIps();
+        String ip = cands.isEmpty() ? null : cands.get(0)[1];
+        if (ip != null) {
+            String url = "http://" + ip + ":" + server.getPort();
+            urlView.setText(url);
+            qrView.setImageBitmap(QrUtil.make(url, Math.min(720, dp(220))));
+            showCandidates(server.getPort(), cands);
+        }
+        statusView.setText(hotSsid != null
+                ? "运行中 · 手机①扫码连热点（若弹无网络选「继续使用无线局域网」）→ ②扫码上传"
+                : "运行中 · 手机连同一个 WiFi 后访问上面的地址");
+        statusView.setTextColor(OK);
+        if (qrHttpCaption != null) {
+            qrHttpCaption.setVisibility(View.VISIBLE);
+            qrHttpCaption.setText("② 扫码上传");
+        }
+        startBtn.setText("停止服务");
+        startBtn.setBackground(box(WARN, 12));
+    }
+
     private void startServer() {
-        if (server != null && server.isRunning()) {
+        SimpleHttpServer cur = TransferService.getServer();
+        if (cur != null && cur.isRunning()) {
+            server = cur;
+            attachRunningServer();
             return;
         }
         // 不再因为「没检测到 WiFi 地址」就拒绝启动。
         // 实测这台车机：WiFi 断开后 wlan0 没有 IP，但用户以为一直连着，
-        // 弹「先打开 WiFi」只会让人困惑。改为：能启动就启动（绑 0.0.0.0），
+        // 弹「先打开 WiFi」只会让人困惑。改为：能启动就启动（绑通配地址），
         // 地址栏如实显示当前可用的地址或明确的不可达提示。
-        String ip = localIp();
+        List<String[]> cands = listLocalIps();
+        String ip = cands.isEmpty() ? null : cands.get(0)[1];
         if (ip == null) {
             // 没有可用局域网地址：直接开热点，屏幕上出 WiFi 二维码。
             // 手机扫码连上 -> 车机拿到 IP -> 自动启动服务并换成上传二维码。
@@ -696,26 +758,8 @@ public class LanTransferActivity extends BaseActivity {
             startCarHotspot();
             return;
         }
-        server = new SimpleHttpServer(uploadDir, exportDir, new SimpleHttpServer.Listener() {
-            @Override
-            public void onEvent(final String msg) {
-                ui.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        log(msg);
-                        // 上传落盘后再刷新列表，等写入收尾
-                        ui.postDelayed(new Runnable() {
-                            @Override
-                            public void run() {
-                                refreshAll();
-                            }
-                        }, 400);
-                    }
-                });
-            }
-        });
         try {
-            server.start();
+            server = TransferService.startServer(uploadDir, exportDir, serverListener);
         } catch (Throwable t) {
             server = null;
             toast("启动失败：" + t.getMessage());
@@ -725,10 +769,10 @@ public class LanTransferActivity extends BaseActivity {
         String url = "http://" + ip + ":" + server.getPort();
         urlView.setText(url);
         statusView.setText(hotSsid != null
-                ? "运行中 · 手机先用①扫码连热点，再用②扫码上传"
+                ? "运行中 · 手机①扫码连热点（若弹无网络选「继续使用无线局域网」）→ ②扫码上传"
                 : "运行中 · 手机连同一个 WiFi 后访问上面的地址");
         statusView.setTextColor(OK);
-        qrView.setImageBitmap(makeQr(url, Math.min(720, dp(220))));
+        qrView.setImageBitmap(QrUtil.make(url, Math.min(720, dp(220))));
         if (qrHttpCaption != null) {
             qrHttpCaption.setVisibility(View.VISIBLE);
             qrHttpCaption.setText("② 扫码上传");
@@ -736,22 +780,16 @@ public class LanTransferActivity extends BaseActivity {
         startBtn.setText("停止服务");
         startBtn.setBackground(box(WARN, 12));
         log("服务地址：" + url);
-        showCandidates(server.getPort());
+        showCandidates(server.getPort(), cands);
         // 服务起来就把进程钉住：否则退到后台被系统回收后，
         // 手机上再点上传会一直卡在进度条（请求连不上）。
         startForegroundShell();
     }
 
     private void stopServer() {
-        if (server != null) {
-            server.stop();
-            server = null;
-        }
-        // 关服务同时关热点：车机热点常开会耗电、也会让原厂网络设置变乱，
-        // 用户要的是「用完就收干净」。
-        if (wifiDirect != null) {
-            wifiDirect.release();
-        }
+        TransferService.stopAll();
+        server = null;
+        wifiDirect = null;
         hideWifiQr();
         statusView.setText("未启动");
         statusView.setTextColor(MUTED);
@@ -770,23 +808,6 @@ public class LanTransferActivity extends BaseActivity {
         stopForegroundShell();
         refreshWifiState();
         log("已停止服务并关闭热点");
-    }
-
-    private Bitmap makeQr(String text, int size) {
-        try {
-            BitMatrix m = new QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size);
-            int[] px = new int[size * size];
-            for (int y = 0; y < size; y++) {
-                int off = y * size;
-                for (int x = 0; x < size; x++) {
-                    px[off + x] = m.get(x, y) ? 0xFF0C1014 : 0xFFFFFFFF;
-                }
-            }
-            return Bitmap.createBitmap(px, size, size, Bitmap.Config.ARGB_8888);
-        } catch (Throwable t) {
-            log("二维码生成失败：" + t.getMessage());
-            return null;
-        }
     }
 
     /** 判断网卡是不是虚拟设备（virtio / vdevs）。 */
@@ -830,7 +851,7 @@ public class LanTransferActivity extends BaseActivity {
                 if (!ni.isUp() || ni.isLoopback()) {
                     continue;
                 }
-                String name = ni.getName() == null ? "" : ni.getName().toLowerCase();
+                String name = ni.getName() == null ? "" : ni.getName().toLowerCase(Locale.US);
                 // 蜂窝 / 隧道 / 点对点链路一律跳过
                 if (name.startsWith("rmnet") || name.startsWith("ppp")
                         || name.startsWith("ccmni") || name.startsWith("tun")
@@ -908,7 +929,7 @@ public class LanTransferActivity extends BaseActivity {
             if (cm == null) {
                 return;
             }
-            cm.registerDefaultNetworkCallback(new android.net.ConnectivityManager.NetworkCallback() {
+            netCallback = new android.net.ConnectivityManager.NetworkCallback() {
                 @Override
                 public void onAvailable(android.net.Network network) {
                     refreshAddrIfRunning();
@@ -924,10 +945,26 @@ public class LanTransferActivity extends BaseActivity {
                                                     android.net.LinkProperties lp) {
                     refreshAddrIfRunning();
                 }
-            });
+            };
+            cm.registerDefaultNetworkCallback(netCallback);
         } catch (Throwable t) {
             log("网络监听注册失败：" + t.getMessage());
         }
+    }
+
+    private void unregisterNetCallback() {
+        if (netCallback == null) {
+            return;
+        }
+        try {
+            android.net.ConnectivityManager cm =
+                    (android.net.ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                cm.unregisterNetworkCallback(netCallback);
+            }
+        } catch (Throwable ignored) {
+        }
+        netCallback = null;
     }
 
     /** 服务在跑时，按当前网卡重算地址并刷新界面。 */
@@ -935,10 +972,14 @@ public class LanTransferActivity extends BaseActivity {
         ui.post(new Runnable() {
             @Override
             public void run() {
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
                 if (server == null || !server.isRunning()) {
                     return;
                 }
-                String ip = localIp();
+                List<String[]> cands = listLocalIps();
+                String ip = cands.isEmpty() ? null : cands.get(0)[1];
                 if (ip == null) {
                     // 网卡还没拿到地址，稍后再试
                     ui.postDelayed(this, 1500);
@@ -947,17 +988,17 @@ public class LanTransferActivity extends BaseActivity {
                 String url = "http://" + ip + ":" + server.getPort();
                 if (!url.equals(urlView.getText().toString())) {
                     urlView.setText(url);
-                    qrView.setImageBitmap(makeQr(url, Math.min(640, dp(300))));
+                    qrView.setImageBitmap(QrUtil.make(url, Math.min(720, dp(220))));
                     log("地址已更新：" + url);
-                    showCandidates(server.getPort());
+                    showCandidates(server.getPort(), cands);
                 }
             }
         });
     }
 
     /** Wi-Fi 是否处于可用状态（连上 AP 或开了热点）。 */
-    private boolean wifiUsable() {
-        for (String[] c : listLocalIps()) {
+    private boolean wifiUsable(List<String[]> cands) {
+        for (String[] c : cands) {
             String name = c[0];
             if (name.startsWith("wlan") || name.startsWith("ap")
                     || name.startsWith("swlan") || name.startsWith("softap")
@@ -1000,11 +1041,10 @@ public class LanTransferActivity extends BaseActivity {
      * 车机上常有多个私有网段（4G 模块、车厂内部网），只有一个手机能访问。
      * 只显示一个地址时用户没法判断，全列出来逐个试最快。
      */
-    private void showCandidates(int port) {
+    private void showCandidates(int port, List<String[]> cands) {
         if (candView == null) {
             return;
         }
-        List<String[]> cands = listLocalIps();
         if (cands.size() <= 1) {
             candView.setVisibility(View.GONE);
             return;
@@ -1015,7 +1055,7 @@ public class LanTransferActivity extends BaseActivity {
             sb.append("· ").append(c[0]).append("  http://").append(c[1])
                     .append(':').append(port).append('\n');
         }
-        if (!wifiUsable()) {
+        if (!wifiUsable(cands)) {
             sb.append("\n当前 Wi-Fi 未连接，上车手机只有连到车机同一网络才能访问。");
         }
         candView.setText(sb.toString());
@@ -1315,6 +1355,10 @@ public class LanTransferActivity extends BaseActivity {
      *   未知        → 隐藏（不去打扰）
      */
     private void refreshPermBar() {
+        refreshPermBar(false);
+    }
+
+    private void refreshPermBar(final boolean preEnableAccessibility) {
         if (permBar == null) {
             return;
         }
@@ -1325,7 +1369,7 @@ public class LanTransferActivity extends BaseActivity {
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
-                        if (permBar == null) {
+                        if (isFinishing() || isDestroyed() || permBar == null) {
                             return;
                         }
                         if ("deny".equals(mode) || "ignored".equals(mode)) {
@@ -1335,6 +1379,26 @@ public class LanTransferActivity extends BaseActivity {
                             permBar.setBackground(box(0xFFE05B5B, 12));
                         } else {
                             permBar.setVisibility(View.GONE);
+                            if (preEnableAccessibility
+                                    && ("allow".equals(mode) || "default".equals(mode))) {
+                                // 提前启用无障碍助手（未武装），让点安装时能立刻代点
+                                ui.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (isFinishing() || isDestroyed()) {
+                                            return;
+                                        }
+                                        new Thread(new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                enableInstallClickService(false);
+                                                android.util.Log.i("LynkMgr",
+                                                        "无障碍助手已预启用（未武装）");
+                                            }
+                                        }).start();
+                                    }
+                                }, 500);
+                            }
                         }
                     }
                 });
@@ -1464,7 +1528,7 @@ public class LanTransferActivity extends BaseActivity {
             total += f.length();
         }
         if (summary != null) {
-            summary.setText(files.isEmpty() ? "" : files.size() + " 个 · " + sizeText(total));
+            summary.setText(files.isEmpty() ? "" : files.size() + " 个 · " + FileEntry.sizeText(total));
         }
 
         if (files.isEmpty()) {
@@ -1531,7 +1595,7 @@ public class LanTransferActivity extends BaseActivity {
             metaText = "安装中…  请稍候，系统正在处理";
             metaColor = WARN;
         } else {
-            metaText = sizeText(f.length()) + " · " + fmt.format(new Date(f.lastModified()))
+            metaText = FileEntry.sizeText(f.length()) + " · " + fmt.format(new Date(f.lastModified()))
                     + (isApk ? " · 点击安装" : "");
             metaColor = isApk ? OK : MUTED;
         }
@@ -1751,10 +1815,6 @@ public class LanTransferActivity extends BaseActivity {
      * 失败时回退到 ACTION_VIEW，两条路都走到才算真失败。
      */
     private void installBySession(final File f) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) {
-            installByIntent(f);
-            return;
-        }
         toast("正在准备安装…");
         new Thread(new Runnable() {
             @Override
@@ -1879,40 +1939,6 @@ public class LanTransferActivity extends BaseActivity {
     }
 
     /**
-     * 主路径：ACTION_VIEW + content://（走 ApkProvider）。
-     *
-     * 车机的 InstallStart 明确声明支持
-     *   Action VIEW / INSTALL_PACKAGE + Scheme content + apk StaticType，
-     * 这条路会弹出标准「安装此应用吗？」确认框，点安装能正常生效。
-     * 起不来时才回退到 PackageInstaller 会话。
-     */
-    private void installByIntent(File f) {
-        String dir = f.getParentFile() == null ? "uploads" : f.getParentFile().getName();
-        Uri uri = new Uri.Builder()
-                .scheme("content")
-                .authority(ApkProvider.AUTHORITY)
-                .appendPath("apk")
-                .appendQueryParameter("dir", dir)
-                .appendQueryParameter("name", f.getName())
-                .build();
-        Intent i = new Intent(Intent.ACTION_VIEW);
-        i.setDataAndType(uri, ApkProvider.MIME_APK);
-        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-
-        // 先确保无障碍助手在线并「武装」，否则安装器弹出来后按钮点不动。
-        enableInstallClickService();
-
-        try {
-            startActivity(i);
-            log("拉起系统安装器：" + f.getName());
-        } catch (Throwable t) {
-            log("Intent 方式失败（" + t.getClass().getSimpleName() + "），改用会话");
-            installBySession(f);
-        }
-    }
-
-    /**
      * 启用并武装无障碍安装助手。
      *
      * 必须自己写 Settings.Secure：这台车机的无障碍设置页同样是
@@ -1994,16 +2020,6 @@ public class LanTransferActivity extends BaseActivity {
                 })
                 .setNegativeButton("取消", null)
                 .show();
-    }
-
-    private String sizeText(long bytes) {
-        if (bytes < 1024) {
-            return bytes + " B";
-        }
-        if (bytes < 1024 * 1024) {
-            return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
-        }
-        return String.format(Locale.US, "%.1f MB", bytes / 1048576.0);
     }
 
     private void toast(String s) {

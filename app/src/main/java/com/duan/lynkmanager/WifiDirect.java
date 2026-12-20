@@ -1,6 +1,7 @@
 package com.duan.lynkmanager;
 
 import android.Manifest;
+import android.app.Application;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.net.wifi.WifiManager;
@@ -40,7 +41,7 @@ public class WifiDirect {
         void onError(String reason);
     }
 
-    private final Context ctx;
+    private final Application ctx;
     private final Handler ui = new Handler(Looper.getMainLooper());
 
     /** 车机热点句柄，必须持有，否则热点会被系统关掉。 */
@@ -52,12 +53,25 @@ public class WifiDirect {
     private ConnectivityManager.NetworkCallback joinCallback;
 
     public WifiDirect(Context ctx) {
-        this.ctx = ctx;
+        Context app = ctx.getApplicationContext();
+        this.ctx = (app instanceof Application) ? (Application) app : null;
     }
 
+    /** 释放热点和主动连接。 */
     private WifiManager wifi() {
-        return (WifiManager) ctx.getApplicationContext()
-                .getSystemService(Context.WIFI_SERVICE);
+        return ctx == null ? null : (WifiManager) ctx.getSystemService(Context.WIFI_SERVICE);
+    }
+
+    public String getHotSsid() {
+        return hotSsid;
+    }
+
+    public String getHotPass() {
+        return hotPass;
+    }
+
+    public boolean isHotspotActive() {
+        return reservation != null;
     }
 
     /** 是否有定位权限（Android 10+ 开热点/连热点强制要求）。 */
@@ -65,7 +79,7 @@ public class WifiDirect {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return true;
         }
-        return ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
+        return ctx != null && ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)
                 == PackageManager.PERMISSION_GRANTED;
     }
 
@@ -82,13 +96,21 @@ public class WifiDirect {
             cb.onHotspotStarted(hotSsid, hotPass);
             return;
         }
-        wifi().setWifiEnabled(true);
+        WifiManager wm = wifi();
+        if (wm == null) {
+            cb.onError("设备不支持 WiFi");
+            return;
+        }
+        try {
+            wm.setWifiEnabled(true);
+        } catch (Throwable ignored) {
+        }
         if (!hasLocationPermission()) {
             cb.onError("缺少定位权限，无法开热点");
             return;
         }
         try {
-            wifi().startLocalOnlyHotspot(
+            wm.startLocalOnlyHotspot(
                     new WifiManager.LocalOnlyHotspotCallback() {
                         @Override
                         public void onStarted(WifiManager.LocalOnlyHotspotReservation r) {
@@ -146,6 +168,9 @@ public class WifiDirect {
 
                         @Override
                         public void onStopped() {
+                            reservation = null;
+                            hotSsid = null;
+                            hotPass = null;
                             ui.post(new Runnable() {
                                 @Override
                                 public void run() {
@@ -156,6 +181,9 @@ public class WifiDirect {
 
                         @Override
                         public void onFailed(int reason) {
+                            reservation = null;
+                            hotSsid = null;
+                            hotPass = null;
                             final String msg = reasonText(reason);
                             ui.post(new Runnable() {
                                 @Override
@@ -166,6 +194,8 @@ public class WifiDirect {
                         }
                     },
                     new Handler(Looper.getMainLooper()));
+        } catch (SecurityException se) {
+            cb.onError("缺少定位权限，无法开热点");
         } catch (Throwable t) {
             cb.onError("开热点异常：" + t.getClass().getSimpleName());
         }
@@ -229,7 +259,13 @@ public class WifiDirect {
             cb.onError("缺少定位权限，无法连接 WiFi");
             return;
         }
-        wifi().setWifiEnabled(true);
+        WifiManager wm = wifi();
+        if (wm != null) {
+            try {
+                wm.setWifiEnabled(true);
+            } catch (Throwable ignored) {
+            }
+        }
 
         try {
             WifiNetworkSpecifier.Builder sb = new WifiNetworkSpecifier.Builder()
@@ -243,8 +279,12 @@ public class WifiDirect {
                     .setNetworkSpecifier(sb.build())
                     .build();
 
-            ConnectivityManager cm =
-                    (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            ConnectivityManager cm = ctx == null ? null
+                    : (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                cb.onError("无法获取网络管理器");
+                return;
+            }
             if (joinCallback != null) {
                 try {
                     cm.unregisterNetworkCallback(joinCallback);
@@ -283,6 +323,8 @@ public class WifiDirect {
                 }
             };
             cm.requestNetwork(req, joinCallback);
+        } catch (SecurityException se) {
+            cb.onError("缺少定位权限，无法连接 WiFi");
         } catch (Throwable t) {
             cb.onError("连接异常：" + t.getClass().getSimpleName());
         }
@@ -292,9 +334,11 @@ public class WifiDirect {
     public void releaseJoin() {
         if (joinCallback != null) {
             try {
-                ConnectivityManager cm =
-                        (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-                cm.unregisterNetworkCallback(joinCallback);
+                ConnectivityManager cm = ctx == null ? null
+                        : (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    cm.unregisterNetworkCallback(joinCallback);
+                }
             } catch (Throwable ignored) {
             }
             joinCallback = null;
