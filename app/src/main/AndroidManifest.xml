@@ -32,6 +32,10 @@
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation" />
 
+    <!-- OneOS 应用商城 Provider 的普通权限：用于把本应用登记进商城 appInfo 表，
+         使桌面「我的应用」的第三方应用分区能显示 Lynk 管家（同 EasyDash / lynk-music）。 -->
+    <uses-permission android:name="com.geely.appstore.APPSTORE_PROVIDER" />
+
     <application
         android:name=".LynkApp"
         android:allowBackup="false"
@@ -133,6 +137,12 @@
                 <action android:name="com.duan.lynkmanager.INSTALL_RESULT" />
             </intent-filter>
         </receiver>
+
+        <!-- 仅用于切换 enabled 状态触发 PACKAGE_CHANGED，让 OneOS 桌面重新拉取商城表 -->
+        <receiver
+            android:name=".LauncherSyncDummy"
+            android:enabled="false"
+            android:exported="false" />
     </application>
 
 </manifest>

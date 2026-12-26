@@ -1,5 +1,40 @@
 # 更新日志
 
+## 1.1.4 — 2026-12-27
+
+### 新增
+
+- 桌面「我的应用 → 第三方应用」显示 Lynk 管家：启动时向 OneOS 应用商城
+  `content://com.geely.appstore.AppstoreProvider/appInfo` 登记自身
+  （`com.geely.appstore.APPSTORE_PROVIDER` 普通权限），桌面按包名匹配后
+  用 APK 自己的名称与图标显示。同 EasyDash / lynk-music 的做法，不 root、不改系统分区
+- 新增 `LauncherSyncDummy` 空接收器：插入/首次启动时切换其 enabled 状态，
+  触发 `PACKAGE_CHANGED` 让桌面重新读取商城表
+- 登记跑在后台线程，失败只打 `LynkManagerReg` 日志，不影响应用自身功能
+
+### 修复
+
+- **桌面「我的应用」里图标发虚**：车机屏幕是 160dpi（mdpi），桌面固定按
+  `160×160 px` 画应用图标，但 APK 的 `mipmap-mdpi/ic_launcher.png` 只有
+  `48×48`，系统按密度取到的就是这张 48px 图，桌面再放大 3.3 倍 → 模糊。
+  `mipmap-mdpi` 图标换成 `192×192` 高清版本（与 xxxhdpi 同一张），
+  桌面正常缩小到 160px 显示，文字和渐变边缘恢复清晰
+- `lynk-music` 的图标是 192dp 矢量所以没这问题；PNG 分密度打包的图标在
+  mdpi 车机上都会中招
+
+### 文档
+
+- `README.md` 新增抖音号（`03lynk`）与 QQ 交流群（`LYNK++`）二维码
+
+### 说明
+
+- 安装后需**启动一次**应用（`Application.onCreate` 才会执行登记）；
+  日志 `LynkManagerReg: register com.duan.lynkmanager inserted=true` 即为成功
+- 桌面 `IconCacheUtils` 会缓存旧图标位图：覆盖安装后要重启一次桌面
+  （`adb shell am force-stop com.android.launcher3` 再回桌面）或重启车机，
+  桌面才会重新从 APK 读取 mdpi 的 192px 图标；实测装完未重启桌面时
+  图标与修复前逐像素相同，重启后清晰度 7.57 → 9.28
+
 ## 1.1.3 — 2026-12-20
 
 ### 修复

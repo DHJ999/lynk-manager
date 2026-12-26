@@ -7,7 +7,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/language-Java-orange?logo=openjdk&logoColor=white" alt="language">
   <img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-orange" alt="license">
-  <img src="https://img.shields.io/badge/version-1.1.3-2ea44f" alt="version">
+  <img src="https://img.shields.io/badge/version-1.1.4-2ea44f" alt="version">
   <img src="https://img.shields.io/badge/Android-6.0%2B-3DDC84?logo=android&logoColor=white" alt="android">
 </p>
 
@@ -212,7 +212,8 @@ app/src/main/java/com/duan/lynkmanager/
   TransferService.java       前台服务，防止后台被杀
   BootReceiver.java          开机自动开 ADB
   UninstallActivity.java     清理下载目录/缓存后拉起系统卸载
-  LynkApp.java               Application 入口
+  LynkApp.java               Application 入口，启动时向 OneOS 应用商城登记自身
+  LauncherSyncDummy.java     空接收器：切换 enabled 触发桌面刷新商城表
 scripts/
   grant-perms.bat/.sh        一键授权脚本
 ```
@@ -292,6 +293,12 @@ adb shell getenforce                         # 需为 Permissive 才能用 ADB �
 adb shell cmd package query-activities -a android.settings.MANAGE_UNKNOWN_APP_SOURCES
                                              # 返回真实设置页说明权限模型更宽松
 ```
+
+## 交流与关注
+
+| 抖音号：`03lynk`（03Lynk） | QQ 交流群：`LYNK++` |
+| :---: | :---: |
+| <img src="assets/douyin.jpg" width="220" alt="抖音号 03lynk 二维码"> | <img src="assets/qq_group.jpg" width="220" alt="LYNK++ QQ群二维码"> |
 
 ## 更新日志
 

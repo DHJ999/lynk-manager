@@ -22,8 +22,8 @@ android {
         // 本项目都不涉及；WiFi/安装/文件这些用法在 25 上完全正常。
         minSdk = 23
         targetSdk = 25
-        versionCode = 62
-        versionName = "1.1.3"
+        versionCode = 63
+        versionName = "1.1.4"
     }
 
     // targetSdk 25 下调用 API 26+ 算 NewApi lint 告警，
