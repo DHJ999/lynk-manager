@@ -80,7 +80,7 @@ public class AgreementActivity extends BaseActivity {
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         TextView body = new TextView(this);
-        body.setText(AGREEMENT);
+        body.setText(AGREEMENT.replace("%s", getString(R.string.app_name)));
         body.setTextSize(14);
         body.setTextColor(0xFFC8D2DC);
         body.setLineSpacing(dp(6), 1f);
@@ -159,7 +159,7 @@ public class AgreementActivity extends BaseActivity {
     /** 协议正文。 */
     private static final String AGREEMENT =
             "一、本工具性质\n\n"
-                    + "Lynk 管家是个人自用的技术学习产物，非官方、非商业、未授权、"
+                    + "%s是个人自用的技术学习产物，非官方、非商业、未授权、"
                     + "未经过任何形式的安全审计与兼容性测试。"
                     + "与吉利汽车、领克汽车、亿咖通（ECARX）、德赛西威（DesaySV）"
                     + "及任何车机厂商、经销商、服务商均无关联，"

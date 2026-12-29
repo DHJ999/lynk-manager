@@ -392,7 +392,7 @@ public class MainActivity extends BaseActivity {
         });
 
         // 标题放在按钮之后，用 weight=1 占满中间空隙，把 ADB 顶到最右
-        TextView title = tv("Lynk 管家", 22, TEXT, true);
+        TextView title = tv(getString(R.string.app_name), 22, TEXT, true);
         title.setGravity(Gravity.CENTER);
         bar.addView(title, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -887,7 +887,7 @@ public class MainActivity extends BaseActivity {
      * 新车首次使用的授权引导。
      *
      * 只展示命令文本，不再放二维码：
-     *   ADB 工具已经提供「一键授权 Lynk 管家」按钮，用户直接点就行，
+     *   ADB 工具已经提供「一键授权 车机管家」按钮，用户直接点就行，
      *   扫码再到电脑粘贴这套流程成了多余的一步。
      *   保留文本是为了让用户能核对命令内容，或手动粘到任意终端工具里执行。
      */
@@ -915,7 +915,8 @@ public class MainActivity extends BaseActivity {
 
         // ---- 首选方式：用 ADB 工具一键授权 ----
         TextView recommended = tv(
-                "推荐：用 LynkAdbTool 的「⚡ 一键授权 Lynk 管家」按钮，点一下就好，"
+                "推荐：用 LynkAdbTool 的「⚡ 一键授权 " + getString(R.string.app_name)
+                        + "」按钮，点一下就好，"
                         + "不用手打命令。", 12, OK, false);
         recommended.setLineSpacing(dp(3), 1f);
         content.addView(recommended);
@@ -1577,7 +1578,7 @@ public class MainActivity extends BaseActivity {
     private void sendMail() {
         try {
             Intent i = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + EMAIL));
-            i.putExtra(Intent.EXTRA_SUBJECT, "Lynk 管家 反馈");
+            i.putExtra(Intent.EXTRA_SUBJECT, getString(R.string.app_name) + " 反馈");
             startActivity(i);
         } catch (Throwable t) {
             copyEmail();

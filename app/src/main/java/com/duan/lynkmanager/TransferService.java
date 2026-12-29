@@ -118,7 +118,7 @@ public class TransferService extends Service {
         }
         b.setContentTitle("传文件服务运行中")
                 .setContentText("手机可继续上传 APK")
-                .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                .setSmallIcon(R.drawable.ic_stat_lynk)
                 .setContentIntent(pi)
                 .setOngoing(true);
         return b.build();

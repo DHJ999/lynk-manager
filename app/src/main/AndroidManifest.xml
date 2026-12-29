@@ -33,7 +33,7 @@
         android:usesPermissionFlags="neverForLocation" />
 
     <!-- OneOS 应用商城 Provider 的普通权限：用于把本应用登记进商城 appInfo 表，
-         使桌面「我的应用」的第三方应用分区能显示 Lynk 管家（同 EasyDash / lynk-music）。 -->
+         使桌面「我的应用」的第三方应用分区能显示 车机管家（同 EasyDash / lynk-music）。 -->
     <uses-permission android:name="com.geely.appstore.APPSTORE_PROVIDER" />
 
     <application

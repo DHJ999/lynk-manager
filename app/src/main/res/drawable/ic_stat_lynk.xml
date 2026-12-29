@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 通知栏小图标：圆角方块 + 镂空 M（对应 Logo 的 Manager），单色白色，状态栏按 alpha 显示 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M7,2 H17 A5,5 0 0,1 22,7 V17 A5,5 0 0,1 17,22 H7 A5,5 0 0,1 2,17 V7 A5,5 0 0,1 7,2 Z M7.6,17.4 V6.6 H9.8 L12,10.2 L14.2,6.6 H16.4 V17.4 H14.3 V11 L12,14.6 L9.7,11 V17.4 Z" />
+</vector>

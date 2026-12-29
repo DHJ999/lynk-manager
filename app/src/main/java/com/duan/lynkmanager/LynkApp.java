@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * 1. UI 密度放大放在 {@link BaseActivity} 里做，因为 Application 层改 Configuration
  *    不会传递给 Activity。
  * 2. 启动时把本应用登记进 OneOS 应用商城 Provider 的 appInfo 表，让桌面「我的应用」
- *    的第三方应用区能显示 Lynk 管家（与 EasyDash / lynk-music 同一条路径）。
+ *    的第三方应用区能显示 车机管家（与 EasyDash / lynk-music 同一条路径）。
  *
  * OneOS 桌面「我的应用」= 已安装 ∩（桌面资产白名单 ∪ 应用商城 appInfo 表）。
  * 本应用不在桌面资产白名单里，但应用商城 Provider 的普通权限
@@ -78,9 +78,13 @@ public class LynkApp extends Application {
 
             boolean inserted = false;
             if (!exists) {
-                inserted = resolver.insert(APP_INFO, buildValues(pm, pkg)) != null;
+                inserted = resolver.insert(APP_INFO,
+                        buildValues(pm, pkg, context.getString(R.string.app_name))) != null;
                 Log.i(TAG, "register " + pkg + " inserted=" + inserted);
             } else {
+                // 已有记录不回写：该 Provider 不支持 update（只会返回 0 行），
+                // 桌面按 package_name 匹配后直接读 APK 的 android:label 显示名称。
+                // 改名/换图标后重启一次桌面即可生效。
                 Log.i(TAG, "register " + pkg + " exists");
             }
 
@@ -105,8 +109,8 @@ public class LynkApp extends Application {
         }
     }
 
-    private static ContentValues buildValues(PackageManager pm, String pkg) {
-        String name = "Lynk 管家"; // 取不到 label 时的兜底
+    private static ContentValues buildValues(PackageManager pm, String pkg, String fallbackName) {
+        String name = fallbackName; // 取不到 label 时的兜底（R.string.app_name）
         String versionName = "";
         long versionCode = 0;
         try {

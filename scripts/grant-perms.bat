@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal
 
-rem 新车首次授权：给 Lynk 管家开安装能力
+rem 新车首次授权：给 车机管家 开安装能力
 rem 用法：车机连电脑并允许 USB 调试后，双击本文件即可。
 
 set "PKG=com.duan.lynkmanager"
@@ -58,5 +58,5 @@ echo --- WRITE_SECURE_SETTINGS（应为 granted=true）---
 echo.
 
 echo === 完成 ===
-echo 拔掉 USB 线，车机上打开 Lynk 管家，顶部红条应消失。
+echo 拔掉 USB 线，车机上打开 车机管家，顶部红条应消失。
 pause

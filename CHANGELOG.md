@@ -1,5 +1,29 @@
 # 更新日志
 
+## 1.1.5 — 2026-12-29
+
+### 改进
+
+- 应用名改为「**车机管家**」，并统一走 `R.string.app_name`：
+  主界面标题、协议正文、卸载页标题、授权提示、反馈邮件主题、商城登记兜底名
+  全部由 `strings.xml` 读取，不再各处写死
+- 换用新 Logo：黑底青绿渐变圆角方块 +「Manager / LYNK++」字样，1024×1024 原图
+  （`assets/icon-master.png`）重新生成全套图标：
+  - `mipmap-mdpi` 256×256（车机 160dpi 取这一桶，桌面画 160px，留足余量）
+  - `mipmap-hdpi` 72、`xhdpi` 96、`xxhdpi` 144、`xxxhdpi` 192（App 内 `IconLoader` 取 xxxhdpi）
+  - 仓库根目录 `app-icon.png` 同步换新（512×512，README 顶部用）
+  - 新增 `tools/make_icons.py` 可从原图一次性重新生成各密度图标
+- 通知栏小图标换成自绘矢量 `drawable/ic_stat_lynk.xml`
+  （圆角方块 + 镂空 M），替换原来的系统下载图标
+- 清理 `LynkApp` 的改名回写逻辑：应用商城 `AppstoreProvider` 不支持 `update`
+  （返回 0 行），现在已有记录只记 `exists`，桌面按包名直接读 APK 的 `android:label`
+- 同步更新 `README.md` 顶部标题与图片 alt，以及 `scripts/grant-perms.*` 提示文案为「车机管家」
+
+### 说明
+
+- 改名 / 换图标后桌面 `IconCacheUtils` 仍可能缓存旧值，覆盖安装后需重启一次桌面
+  （`adb shell am force-stop com.android.launcher3` 再回桌面）或重启车机生效
+
 ## 1.1.4 — 2026-12-27
 
 ### 新增

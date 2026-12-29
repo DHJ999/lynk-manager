@@ -72,7 +72,7 @@ public class UninstallActivity extends BaseActivity {
             }
         });
 
-        TextView title = tv("卸载 Lynk 管家", 22, TEXT, true);
+        TextView title = tv("卸载 " + getString(R.string.app_name), 22, TEXT, true);
         title.setGravity(Gravity.CENTER);
         head.addView(title, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));

@@ -1752,7 +1752,8 @@ public class LanTransferActivity extends BaseActivity {
 
         // 首选：ADB 工具一键授权。扫码那一套已经多余了，不再提供二维码。
         TextView recommended = tv(
-                "推荐：用 LynkAdbTool 的「⚡ 一键授权 Lynk 管家」按钮，点一下就好。",
+                "推荐：用 LynkAdbTool 的「⚡ 一键授权 " + getString(R.string.app_name)
+                        + "」按钮，点一下就好。",
                 12, OK, false);
         recommended.setPadding(0, dp(10), 0, dp(6));
         recommended.setLineSpacing(dp(3), 1f);
